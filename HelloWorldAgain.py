@@ -1,3 +1,1 @@
-print('Helo world')
-print(123)
-print(155)
+print('123123123123')
