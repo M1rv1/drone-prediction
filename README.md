@@ -78,5 +78,8 @@
 
 Примеры: MAX_RETRIES = 5, DEFAULT_TIMEOUT = 10, PI = 3.14.
 ***
+## Какая структура файловая и тп
 
-## Получение данных для обучения модели:
+<img width="706" height="274" alt="Screenshot 2026-09-20 at 15 35 29" src="https://github.com/user-attachments/assets/fcc06cc6-6ca6-4eeb-9e1d-15b2ba1c45a7" />
+
+***
