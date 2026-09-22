@@ -1,7 +1,6 @@
 import duckdb as dbb
 import pandas as pd
-import datetime as  dt
-
+import datetime as dt
 
 def create_skelet_local():
     con = dbb.connect('/Users/misavasilev/Desktop/PROJECT/main_db.duckdb') ### У вас путь другой
