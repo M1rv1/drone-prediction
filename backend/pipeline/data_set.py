@@ -1,4 +1,5 @@
 import pandas as pd
+from skyfield.api import load
 
 class GettingRealDataSet:
     def __init__(self):
@@ -23,8 +24,12 @@ class GettingWeatherRate: # Миша далает
 
 class GettingLunarIllumination: # Егор далает
     def __init__(self):
-        pass
+        # Загрузка эфемерид (скачается автоматически при первом запуске)
+        ts = load.timescale()
+        eph = load('de421.bsp')
+        sun, moon, earth = eph['sun'], eph['moon'], eph['earth']
     def function(self):
+        
         return
 
 class GettingStrategicValue: # Тайя далает
