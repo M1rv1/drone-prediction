@@ -1,10 +1,12 @@
 import httpx
 import json
-
 import pandas as pd
-
 from skyfield.api import load
 from openai import OpenAI
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from zoneinfo import ZoneInfo
+from skyfield import almanac
 
 
 class GettingRealDataSet:
@@ -15,12 +17,22 @@ class GettingRealDataSet:
         # WEATHER_RATE = GettingWeatherRate()
         # WEATHER_RATE.function()
 
-        # LUNAR_ILLUMINATION = GettingLunarIllumination()
-        # LUNAR_ILLUMINATION.function()
+        # Создаём объект для расчёта лунных признаков
+        LUNAR_ILLUMINATION = GettingLunarIllumination()
+        # Рассчитываем данные и сохраняем их в CSV
+        table_of_lunar_values = LUNAR_ILLUMINATION.function()
+        # Показываем первые строки для проверки
+        print(table_of_lunar_values.head())
+        # Показываем количество рассчитанных строк
+        print(f"Количество строк лунных данных: {len(table_of_lunar_values)}")
+
 
         # STRATEGIC_VALUE = GettingStrategicValue()
         # STRATEGIC_VALUE.function()
-        return 
+
+
+         # Возвращаем таблицу для дальнейшего использования
+        return table_of_lunar_values
     
     def main_static(self):  # Статическая инициализация (инициализация, которая требует доступа к API с жесткими ограничениями или к локальным нейронам, поэтому воспроизводимость на сервере затруднена)
         TARGET_VARIABLE = GettingTargetVariable()
@@ -120,6 +132,7 @@ class GettingTargetVariable:
                 if isinstance(message["text"], str):
                     all_messages.append(f"|{message["date"].replace("T", " ")}| - {message["text"]}")
                     message['text'] = message["text"].replace("\n", ". ")
+                    # print(message['text'])
                     # print(f"|{message["date"].replace("T", " ")}| - {message["text"]}")
                     # print("-------*")
 
@@ -132,6 +145,7 @@ class GettingTargetVariable:
                             add += object
                     add = add.replace("\n", ". ")
                     all_messages.append(f"|{message["date"].replace("T", " ")}| - {add}")
+                    # print(message['text'])
                     # print(f"|{message["date"].replace("T", " ")}| - {add}")
                     # print("-------!")
         chunks_with_messages = []
@@ -188,24 +202,162 @@ class GettingWeatherRate: # Здесь тоже будет использова�
 
 
 # ОБЫЧНАЯ ИНИЦИАЛИЗАЦИЯ
-class GettingLunarIllumination: # Егор далает
+class GettingLunarIllumination:      #EGORRRRRRRR Далает
     def __init__(self):
-        # Загрузка эфемерид (скачается автоматически при первом запуске)
-        ts = load.timescale()
-        eph = load('de421.bsp')
-        sun, moon, earth = eph['sun'], eph['moon'], eph['earth']
-    def function(self):
-        
-        return
+        # Часовой пояс, который используется в нашей таблице
+        self.moscow_tz = ZoneInfo("Europe/Moscow")
 
-class GettingStrategicValue: # Тайя далает
+        # Создаём шкалу времени Skyfield
+        self.ts = load.timescale()
+
+        # Загружаем астрономические данные о Солнце, Луне и Земле
+        self.eph = load("de421.bsp")
+
+        # Получаем объекты небесных тел из эфемерид
+        self.sun = self.eph["sun"]
+        self.moon = self.eph["moon"]
+        self.earth = self.eph["earth"]
+
+    def _get_phase_name(self, angle):
+        # Определяем категорию фазы по углу от 0° до 360°
+        if angle < 22.5 or angle >= 337.5:
+            return "Новолуние"
+        elif angle < 67.5:
+            return "Растущий серп"
+        elif angle < 112.5:
+            return "Первая четверть"
+        elif angle < 157.5:
+            return "Растущая выпуклая Луна"
+        elif angle < 202.5:
+            return "Полнолуние"
+        elif angle < 247.5:
+            return "Убывающая выпуклая Луна"
+        elif angle < 292.5:
+            return "Последняя четверть"
+        else:
+            return "Убывающий серп"
+
+    def function(self, output_path=None):
+        # Если путь не указан, используем стандартную папку проекта
+        if output_path is None:
+            output_path = (
+                Path("AirPrediction")
+                / "stabledata"
+                / "lunar_illumination.csv"
+            )
+
+        # Начало периода: 1 августа 2023 года, 00:00 по Москве
+        current_time = datetime(
+            2023, 8, 1, 0, 0,
+            tzinfo=self.moscow_tz
+        )
+
+        # Конец периода: сегодня, 23:00 по московскому времени
+        end_time = datetime.now(self.moscow_tz).replace(
+            hour=23,
+            minute=0,
+            second=0,
+            microsecond=0
+        )
+
+        # Создаём список временных отметок с шагом ровно один час
+        moscow_times = []
+
+        while current_time <= end_time:
+            moscow_times.append(current_time)
+            current_time += timedelta(hours=1)
+
+        # Переводим те же моменты времени в UTC для Skyfield
+        utc_times = [
+            moment.astimezone(timezone.utc)
+            for moment in moscow_times
+        ]
+
+        # Передаём все временные отметки в Skyfield одним набором
+        t = self.ts.utc(
+            [moment.year for moment in utc_times],
+            [moment.month for moment in utc_times],
+            [moment.day for moment in utc_times],
+            [moment.hour for moment in utc_times]
+        )
+
+        # Определяем положение Земли в каждый из выбранных моментов
+        earth_position = self.earth.at(t)
+
+        # Рассчитываем видимое положение Луны с Земли
+        moon_position = earth_position.observe(self.moon).apparent()
+
+        # Получаем долю освещённого диска и переводим её в проценты
+        lunar_illumination = (
+            moon_position.fraction_illuminated(self.sun) * 100
+        )
+
+        # Получаем угол фазы Луны от 0° до 360°
+        lunar_phase_angle = almanac.moon_phase(
+            self.eph, t
+        ).degrees
+
+        # Преобразуем углы в названия категорий
+        lunar_phase = [
+            self._get_phase_name(float(angle))
+            for angle in lunar_phase_angle
+        ]
+
+        # Формируем таблицу: дата, час и три лунных признака
+        table_out = pd.DataFrame({
+            "date": [
+                moment.strftime("%Y-%m-%d")
+                for moment in moscow_times
+            ],
+            "time": [
+                f"{moment.hour:02d}"
+                for moment in moscow_times
+            ],
+            "lunar_illumination": [
+                round(float(value), 3)
+                for value in lunar_illumination
+            ],
+            "lunar_phase_angle": [
+                round(float(angle) % 360.0, 3) % 360.0
+                for angle in lunar_phase_angle
+            ],
+            "lunar_phase": lunar_phase
+        })
+
+        # Создаём папку для файла, если её ещё нет
+        output_path = Path(output_path)
+        output_path.parent.mkdir(
+            parents=True,
+            exist_ok=True
+        )
+
+        # Сохраняем таблицу в CSV
+        table_out.to_csv(
+            output_path,
+            index=False,
+            encoding="utf-8-sig"
+        )
+
+        # Возвращаем таблицу, чтобы её можно было использовать дальше
+        return table_out
+
+class GettingStrategicValue: # Тая далает
     def __init__(self):
         pass
     def function(self):
         return
-###
+
 
 if __name__ == "__main__":
     data_set = GettingRealDataSet()
-    # main_data = data_set.main() 
-    static_data = data_set.main_static()
+    main_data = data_set.main() 
+    # static_data = data_set.main_static()
+
+
+# if __name__ == "__main__":
+#     lunar_data = GettingLunarIllumination()
+#     table_of_lunar_values = lunar_data.function()
+
+#     print(table_of_lunar_values.head())
+#     print(f"Количество строк: {len(table_of_lunar_values)}")
+#     print("Проверка завершена!")
