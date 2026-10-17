@@ -17,27 +17,39 @@ class GettingRealDataSet:
         # WEATHER_RATE = GettingWeatherRate()
         # WEATHER_RATE.function()
 
+        
         # Создаём объект для расчёта лунных признаков
         LUNAR_ILLUMINATION = GettingLunarIllumination()
-        # Рассчитываем данные и сохраняем их в CSV
-        table_of_lunar_values = LUNAR_ILLUMINATION.function()
-        # Показываем первые строки для проверки
-        print(table_of_lunar_values.head())
-        # Показываем количество рассчитанных строк
-        print(f"Количество строк лунных данных: {len(table_of_lunar_values)}")
+
+        # Получаем DataFrame с лунными признаками
+        main_data = LUNAR_ILLUMINATION.function()
+
+        print(main_data.to_string(index=False))
+        print(f"Размер DataFrame: {main_data.shape}")
 
 
+        print("Первые строки таблицы:")
+        print(main_data.head(5))
+
+        print("\nПоследние строки таблицы:")
+        print(main_data.tail(5))
+
+        print("\nПервая дата:", main_data["date"].min())
+        print("Последняя дата:", main_data["date"].max())
+        print("Размер таблицы:", main_data.shape)
+
+        
         # STRATEGIC_VALUE = GettingStrategicValue()
         # STRATEGIC_VALUE.function()
 
 
-         # Возвращаем таблицу для дальнейшего использования
-        return table_of_lunar_values
+        # Возвращаем DataFrame
+        return main_data
     
-    def main_static(self):  # Статическая инициализация (инициализация, которая требует доступа к API с жесткими ограничениями или к локальным нейронам, поэтому воспроизводимость на сервере затруднена)
-        TARGET_VARIABLE = GettingTargetVariable()
-        table_of_target_value = TARGET_VARIABLE.output() # Эта хрень без заглушки будет работать часа 4
-        table_of_target_value.to_csv("AirPrediction\\stabledata\\target_value.csv", index=False, encoding="utf-8-sig") # DataFrame перевожу в .csv табличку в новой папке stabledata
+    # def main_staic(self):  # Статическая инициализация (инициализация, которая требует доступа к API с жесткими ограничениями или к локальным нейронам, поэтому воспроизводимость на сервере затруднена)
+    #     TARGET_VARIABLE = GettingTargetVariable()
+    #     table_of_target_value = TARGET_VARIABLE.output() # Эта хрень без заглушки будет работать часа 4
+    #     table_of_target_value.to_csv("AirPrediction\\stabledata\\target_value.csv", index=False, encoding="utf-8-sig") # DataFrame перевожу в .csv табличку в новой папке stabledata
 
 
     
@@ -237,14 +249,7 @@ class GettingLunarIllumination:      #EGORRRRRRRR Далает
         else:
             return "Убывающий серп"
 
-    def function(self, output_path=None):
-        # Если путь не указан, используем стандартную папку проекта
-        if output_path is None:
-            output_path = (
-                Path("AirPrediction")
-                / "stabledata"
-                / "lunar_illumination.csv"
-            )
+    def function(self):
 
         # Начало периода: 1 августа 2023 года, 00:00 по Москве
         current_time = datetime(
@@ -252,12 +257,10 @@ class GettingLunarIllumination:      #EGORRRRRRRR Далает
             tzinfo=self.moscow_tz
         )
 
-        # Конец периода: сегодня, 23:00 по московскому времени
-        end_time = datetime.now(self.moscow_tz).replace(
-            hour=23,
-            minute=0,
-            second=0,
-            microsecond=0
+        # Конец периода: 14.10.2026, 23:00 по московскому времени
+        end_time = datetime(
+            2026, 10, 14, 23, 0,
+            tzinfo=self.moscow_tz
         )
 
         # Создаём список временных отметок с шагом ровно один час
@@ -324,22 +327,8 @@ class GettingLunarIllumination:      #EGORRRRRRRR Далает
             "lunar_phase": lunar_phase
         })
 
-        # Создаём папку для файла, если её ещё нет
-        output_path = Path(output_path)
-        output_path.parent.mkdir(
-            parents=True,
-            exist_ok=True
-        )
-
-        # Сохраняем таблицу в CSV
-        table_out.to_csv(
-            output_path,
-            index=False,
-            encoding="utf-8-sig"
-        )
-
-        # Возвращаем таблицу, чтобы её можно было использовать дальше
-        return table_out
+       # Возвращаем таблицу в основной код программы
+        return table_out    
 
 class GettingStrategicValue: # Тая далает
     def __init__(self):
@@ -353,11 +342,3 @@ if __name__ == "__main__":
     main_data = data_set.main() 
     # static_data = data_set.main_static()
 
-
-# if __name__ == "__main__":
-#     lunar_data = GettingLunarIllumination()
-#     table_of_lunar_values = lunar_data.function()
-
-#     print(table_of_lunar_values.head())
-#     print(f"Количество строк: {len(table_of_lunar_values)}")
-#     print("Проверка завершена!")
