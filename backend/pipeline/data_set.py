@@ -29,14 +29,24 @@ class GettingRealDataSet:
         return 
     
     def main_static(self):  # Статическая инициализация (инициализация, которая требует доступа к API с жесткими ограничениями или к локальным нейронам, поэтому воспроизводимость на сервере затруднена)
+     
         TARGET_VALUES = GettingTargetVariable()
         table_of_target_value = TARGET_VALUES.output() # Эта хрень без заглушки будет работать часа 4
         table_of_target_value.to_csv("AirPrediction\\stabledata\\!TARGET_VALUE.csv", index=False, encoding="utf-8-sig") # DataFrame перевожу в .csv табличку в новой папке stabledata
-                                                                # Восклицательный знак, чтобы он сортирвался раньше чего бы то ни было (все остальные случаи тоже также)
+                                                                    # Восклицательный знак, чтобы он сортирвался раньше чего бы то ни было (все остальные случаи тоже также)
         WEATHER_FEATURES = GettingWeatherRate()
         table_of_weather_features = WEATHER_FEATURES.output()
         table_of_weather_features.to_csv("AirPrediction\\stabledata\\!WEATHER_FEATURES.csv", index=False, encoding="utf-8-sig")
-    
+    def add_cyclic(self, df):
+        dt = pd.to_datetime(df["date"]) + pd.to_timedelta(df["hour"], unit="h")   
+        df["hour_sin"] = np.sin(2 * np.pi * df["hour"] / 24)
+        df["hour_cos"] = np.cos(2 * np.pi * df["hour"] / 24)
+        df["weekday_sin"] = np.sin(2 * np.pi * dt.dt.dayofweek / 7)
+        df["weekday_cos"] = np.cos(2 * np.pi * dt.dt.dayofweek / 7) # день недели
+        df["season_sin"] = np.sin(2 * np.pi * dt.dt.dayofyear / 365.25)
+        df["season_cos"] = np.cos(2 * np.pi * dt.dt.dayofyear / 365.25)# время года
+        return df 
+
 # Все это прогоняется на наших компах, поэтому все результаты находяться в папаке stabledata
 # СТАТИЧЕСКАЯ ИНИЦИАЛИЗАЦИЯ
 class GettingTargetVariable: 
@@ -450,30 +460,23 @@ class GettingTimeFeatures:  # Тайя делает
         self.regions = ["Республика Адыгея", "Республика Алтай", "Республика Башкортостан"]  # для теста
         self.start = "2024-01-01 00:00:00"
         self.end = "2024-01-03 00:00:00"
-
+# только для тестов: генерирует таблицу date + hour
     def make_skeleton(self):
         hours = pd.date_range(start=self.start, end=self.end, freq="h")
         skeleton = pd.DataFrame(index=pd.MultiIndex.from_product([self.regions, hours], names=["region", "datetime_hour"])).reset_index()
         skeleton["date"] = skeleton["datetime_hour"].dt.date
         skeleton["hour"] = skeleton["datetime_hour"].dt.hour
         return skeleton
-    def add_cyclic(self, df):
-       
-        df["hour_sin"] = np.sin(2 * np.pi * df["hour"] / 24)
-        df["hour_cos"] = np.cos(2 * np.pi * df["hour"] / 24)
-        df["weekday_sin"] = np.sin(2 * np.pi * df["datetime_hour"].dt.dayofweek / 7)
-        df["weekday_cos"] = np.cos(2 * np.pi * df["datetime_hour"].dt.dayofweek / 7) # день недели
-        df["season_sin"] = np.sin(2 * np.pi *df["datetime_hour"].dt.dayofyear / 365.25)
-        df["season_cos"] = np.cos(2 * np.pi * df["datetime_hour"].dt.dayofyear / 365.25)# время года
-        return df  
+    
     def add_calendar(self, df):
-        df["is_weekend"] = (df["datetime_hour"].dt.dayofweek >= 5).astype(int)
+        d = pd.to_datetime(df["date"])
+        df["is_weekend"] = (d.dt.dayofweek >= 5).astype(int)
             
         ru = holidays.Russia(years=[2023, 2024, 2025, 2026])
         ua = holidays.Ukraine(years=[2023, 2024, 2025, 2026])
             
-        df["is_holiday_ru"] = df["date"].isin(ru).astype(int)
-        df["is_holiday_ua"] = df["date"].isin(ua).astype(int)
+        df["is_holiday_ru"] = d.dt.date.isin(ru).astype(int)
+        df["is_holiday_ua"] = d.dt.date.isin(ua).astype(int)
         return df
 class GettingStrategicValue: # Тайя далает
     def __init__(self):
@@ -487,6 +490,8 @@ if __name__ == "__main__":
     static_data = data_set.main_static()
     # tf = GettingTimeFeatures()
     # sk = tf.make_skeleton()
-    # print(tf.add_calendar(tf.add_cyclic(sk)))
+    # sk = sk.drop(columns=["datetime_hour"])
+    # sk["date"] = sk["date"].astype(str)
+    # print(tf.add_calendar(data_set.add_cyclic(sk)))
    
     
