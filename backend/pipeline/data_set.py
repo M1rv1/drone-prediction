@@ -6,10 +6,14 @@ import os
 
 import pandas as pd
 
+from datetime import datetime, timedelta, timezone
 from dotenv import load_dotenv
 from skyfield.api import load
 from openai import OpenAI
 from retry_requests import retry
+from pathlib import Path
+from zoneinfo import ZoneInfo
+from skyfield import almanac
 
 
 class GettingRealDataSet:
@@ -20,12 +24,34 @@ class GettingRealDataSet:
         # WEATHER_RATE = GettingWeatherRate()
         # WEATHER_RATE.function()
 
-        # LUNAR_ILLUMINATION = GettingLunarIllumination()
-        # LUNAR_ILLUMINATION.function()
+        
+        # Создаём объект для расчёта лунных признаков
+        LUNAR_ILLUMINATION = GettingLunarIllumination()
 
+        # Получаем DataFrame с лунными признаками
+        main_data = LUNAR_ILLUMINATION.function()
+
+        print(main_data.to_string(index=False))
+        print(f"Размер DataFrame: {main_data.shape}")
+
+
+        print("Первые строки таблицы:")
+        print(main_data.head(5))
+
+        print("\nПоследние строки таблицы:")
+        print(main_data.tail(5))
+
+        print("\nПервая дата:", main_data["date"].min())
+        print("Последняя дата:", main_data["date"].max())
+        print("Размер таблицы:", main_data.shape)
+
+        
         # STRATEGIC_VALUE = GettingStrategicValue()
         # STRATEGIC_VALUE.function()
-        return 
+
+
+        # Возвращаем DataFrame
+        return main_data
     
     def main_static(self):  # Статическая инициализация (инициализация, которая требует доступа к API с жесткими ограничениями или к локальным нейронам, поэтому воспроизводимость на сервере затруднена)
         TARGET_VALUES = GettingTargetVariable()
@@ -243,6 +269,7 @@ class GettingTargetVariable:
                 if isinstance(message["text"], str):
                     all_messages.append(f"|{message["date"].replace("T", " ")}| - {message["text"]}")
                     message['text'] = message["text"].replace("\n", ". ")
+                    # print(message['text'])
                     # print(f"|{message["date"].replace("T", " ")}| - {message["text"]}")
                     # print("-------*")
 
@@ -255,6 +282,7 @@ class GettingTargetVariable:
                             add += object
                     add = add.replace("\n", ". ")
                     all_messages.append(f"|{message["date"].replace("T", " ")}| - {add}")
+                    # print(message['text'])
                     # print(f"|{message["date"].replace("T", " ")}| - {add}")
                     # print("-------!")
 
@@ -560,24 +588,140 @@ class GettingWeatherRate: # Здесь тоже будет использова�
 
 
 # ОБЫЧНАЯ ИНИЦИАЛИЗАЦИЯ
-class GettingLunarIllumination: # Егор далает
+class GettingLunarIllumination:      #EGORRRRRRRR Далает
     def __init__(self):
-        # Загрузка эфемерид (скачается автоматически при первом запуске)
-        ts = load.timescale()
-        eph = load('de421.bsp')
-        sun, moon, earth = eph['sun'], eph['moon'], eph['earth']
-    def function(self):
-        
-        return
+        # Часовой пояс, который используется в нашей таблице
+        self.moscow_tz = ZoneInfo("Europe/Moscow")
 
-class GettingStrategicValue: # Тайя далает
+        # 
+        SKYFIELD_DIR = Path(r"AirPrediction\\stabledata")
+        SKYFIELD_DIR.mkdir(parents=True, exist_ok=True)
+        skyfield = Loader(str(SKYFIELD_DIR))
+
+        # Создаём шкалу времени Skyfield
+        self.ts = skyfield.timescale()
+
+        # Загружаем астрономические данные о Солнце, Луне и Земле
+        self.eph = skyfield("de421.bsp")
+
+        # Получаем объекты небесных тел из эфемерид
+        self.sun = self.eph["sun"]
+        self.moon = self.eph["moon"]
+        self.earth = self.eph["earth"]
+
+    def _get_phase_name(self, angle):
+        # Определяем категорию фазы по углу от 0° до 360°
+        if angle < 22.5 or angle >= 337.5:
+            return "Новолуние"
+        elif angle < 67.5:
+            return "Растущий серп"
+        elif angle < 112.5:
+            return "Первая четверть"
+        elif angle < 157.5:
+            return "Растущая выпуклая Луна"
+        elif angle < 202.5:
+            return "Полнолуние"
+        elif angle < 247.5:
+            return "Убывающая выпуклая Луна"
+        elif angle < 292.5:
+            return "Последняя четверть"
+        else:
+            return "Убывающий серп"
+
+    def function(self):
+
+        # Начало периода: 1 августа 2023 года, 00:00 по Москве
+        current_time = datetime(
+            2023, 8, 1, 0, 0,
+            tzinfo=self.moscow_tz
+        )
+
+        # Конец периода: 14.10.2026, 23:00 по московскому времени
+        end_time = datetime(
+            2026, 10, 14, 23, 0,
+            tzinfo=self.moscow_tz
+        )
+
+        # Создаём список временных отметок с шагом ровно один час
+        moscow_times = []
+
+        while current_time <= end_time:
+            moscow_times.append(current_time)
+            current_time += timedelta(hours=1)
+
+        # Переводим те же моменты времени в UTC для Skyfield
+        utc_times = [
+            moment.astimezone(timezone.utc)
+            for moment in moscow_times
+        ]
+
+        # Передаём все временные отметки в Skyfield одним набором
+        t = self.ts.utc(
+            [moment.year for moment in utc_times],
+            [moment.month for moment in utc_times],
+            [moment.day for moment in utc_times],
+            [moment.hour for moment in utc_times]
+        )
+
+        # Определяем положение Земли в каждый из выбранных моментов
+        earth_position = self.earth.at(t)
+
+        # Рассчитываем видимое положение Луны с Земли
+        moon_position = earth_position.observe(self.moon).apparent()
+
+        # Получаем долю освещённого диска и переводим её в проценты
+        lunar_illumination = (
+            moon_position.fraction_illuminated(self.sun) * 100
+        )
+
+        # Получаем угол фазы Луны от 0° до 360°
+        lunar_phase_angle = almanac.moon_phase(
+            self.eph, t
+        ).degrees
+
+        # Преобразуем углы в названия категорий
+        lunar_phase = [
+            self._get_phase_name(float(angle))
+            for angle in lunar_phase_angle
+        ]
+
+        # Формируем таблицу: дата, час и три лунных признака
+        table_out = []
+        regions = ["Республика Адыгея", "Республика Башкортостан", "Республика Бурятия", "Республика Алтай", "Республика Дагестан", "Республика Ингушетия", "Кабардино-Балкарская Республика", "Республика Калмыкия", "Карачаево-Черкесская Республика", "Республика Карелия", "Республика Коми", "Республика Марий Эл", "Республика Мордовия", "Республика Саха (Якутия)", "Республика Северная Осетия – Алания", "Республика Татарстан", "Республика Тыва", "Удмуртская Республика", "Республика Хакасия", "Чеченская Республика", "Чувашская Республика", "Алтайский край", "Краснодарский край", "Красноярский край", "Приморский край", "Ставропольский край", "Хабаровский край", "Амурская область", "Архангельская область", "Астраханская область", "Белгородская область", "Брянская область", "Владимирская область", "Волгоградская область", "Вологодская область", "Воронежская область", "Ивановская область", "Иркутская область", "Калининградская область", "Калужская область", "Камчатский край", "Кемеровская область", "Кировская область", "Костромская область", "Курганская область", "Курская область", "Ленинградская область", "Липецкая область", "Магаданская область", "Московская область", "Мурманская область", "Нижегородская область", "Новгородская область", "Новосибирская область", "Омская область", "Оренбургская область", "Орловская область", "Пензенская область", "Пермский край", "Псковская область", "Ростовская область", "Рязанская область", "Самарская область", "Саратовская область", "Сахалинская область", "Свердловская область", "Смоленская область", "Тамбовская область", "Тверская область", "Томская область", "Тульская область", "Тюменская область", "Ульяновская область", "Челябинская область", "Забайкальский край", "Ярославская область", "Москва", "Санкт-Петербург", "Еврейская автономная область", "Ненецкий автономный округ", "Ханты-Мансийский автономный округ – Югра", "Чукотский автономный округ", "Ямало-Ненецкий автономный округ"]
+        for cur_region in regions:
+            table_out.append(pd.DataFrame({
+                "region": cur_region, 
+                "date": [
+                    moment.strftime("%Y-%m-%d")
+                    for moment in moscow_times
+                ],
+                "time": [
+                    f"{moment.hour:02d}"
+                    for moment in moscow_times
+                ],
+                "lunar_illumination": [
+                    round(float(value), 3)
+                    for value in lunar_illumination
+                ],
+                "lunar_phase_angle": [
+                    round(float(angle) % 360.0, 3) % 360.0
+                    for angle in lunar_phase_angle
+                ],
+                "lunar_phase": lunar_phase
+            }))
+        table_out = pd.concat(table_out, ignore_index=True)
+       #  Возвращаем таблицу в основной код программы
+        return table_out
+
+class GettingStrategicValue: # Тая далает
     def __init__(self):
         pass
     def function(self):
         return
-###
+
 
 if __name__ == "__main__":
     data_set = GettingRealDataSet()
-    # main_data = data_set.main() 
-    static_data = data_set.main_static()
+    main_data = data_set.main() 
+    # static_data = data_set.main_static()
+
