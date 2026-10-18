@@ -3,6 +3,8 @@ import json
 import openmeteo_requests
 import requests_cache
 import time
+import numpy as np # тая добавила
+import holidays # тая добавила
 
 import pandas as pd
 
@@ -443,15 +445,48 @@ class GettingLunarIllumination: # Егор далает
     def function(self):
         
         return
+class GettingTimeFeatures:  # Тайя делает
+    def __init__(self):
+        self.regions = ["Республика Адыгея", "Республика Алтай", "Республика Башкортостан"]  # для теста
+        self.start = "2024-01-01 00:00:00"
+        self.end = "2024-01-03 00:00:00"
 
+    def make_skeleton(self):
+        hours = pd.date_range(start=self.start, end=self.end, freq="h")
+        skeleton = pd.DataFrame(index=pd.MultiIndex.from_product([self.regions, hours], names=["region", "datetime_hour"])).reset_index()
+        skeleton["date"] = skeleton["datetime_hour"].dt.date
+        skeleton["hour"] = skeleton["datetime_hour"].dt.hour
+        return skeleton
+    def add_cyclic(self, df):
+       
+        df["hour_sin"] = np.sin(2 * np.pi * df["hour"] / 24)
+        df["hour_cos"] = np.cos(2 * np.pi * df["hour"] / 24)
+        df["weekday_sin"] = np.sin(2 * np.pi * df["datetime_hour"].dt.dayofweek / 7)
+        df["weekday_cos"] = np.cos(2 * np.pi * df["datetime_hour"].dt.dayofweek / 7) # день недели
+        df["season_sin"] = np.sin(2 * np.pi *df["datetime_hour"].dt.dayofyear / 365.25)
+        df["season_cos"] = np.cos(2 * np.pi * df["datetime_hour"].dt.dayofyear / 365.25)# время года
+        return df  
+    def add_calendar(self, df):
+        df["is_weekend"] = (df["datetime_hour"].dt.dayofweek >= 5).astype(int)
+            
+        ru = holidays.Russia(years=[2023, 2024, 2025, 2026])
+        ua = holidays.Ukraine(years=[2023, 2024, 2025, 2026])
+            
+        df["is_holiday_ru"] = df["date"].isin(ru).astype(int)
+        df["is_holiday_ua"] = df["date"].isin(ua).astype(int)
+        return df
 class GettingStrategicValue: # Тайя далает
     def __init__(self):
         pass
     def function(self):
         return
 ###
-
 if __name__ == "__main__":
     data_set = GettingRealDataSet()
-    # main_data = data_set.main() 
+    # main_data = data_set.main()
     static_data = data_set.main_static()
+    # tf = GettingTimeFeatures()
+    # sk = tf.make_skeleton()
+    # print(tf.add_calendar(tf.add_cyclic(sk)))
+   
+    
