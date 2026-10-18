@@ -8,7 +8,7 @@ import pandas as pd
 
 from datetime import datetime, timedelta, timezone
 from dotenv import load_dotenv
-from skyfield.api import load
+from skyfield.api import Loader
 from openai import OpenAI
 from retry_requests import retry
 from pathlib import Path
@@ -29,35 +29,16 @@ class GettingRealDataSet:
         LUNAR_ILLUMINATION = GettingLunarIllumination()
 
         # Получаем DataFrame с лунными признаками
-        main_data = LUNAR_ILLUMINATION.function()
-
-        print(main_data.to_string(index=False))
-        print(f"Размер DataFrame: {main_data.shape}")
-
-
-        print("Первые строки таблицы:")
-        print(main_data.head(5))
-
-        print("\nПоследние строки таблицы:")
-        print(main_data.tail(5))
-
-        print("\nПервая дата:", main_data["date"].min())
-        print("Последняя дата:", main_data["date"].max())
-        print("Размер таблицы:", main_data.shape)
+        table_of_lunar_features = LUNAR_ILLUMINATION.function()
 
         
         # STRATEGIC_VALUE = GettingStrategicValue()
         # STRATEGIC_VALUE.function()
-
-
-        # Возвращаем DataFrame
-        return main_data
     
     def main_static(self):  # Статическая инициализация (инициализация, которая требует доступа к API с жесткими ограничениями или к локальным нейронам, поэтому воспроизводимость на сервере затруднена)
         TARGET_VALUES = GettingTargetVariable()
-        table_of_target_value = TARGET_VALUES.output() # Эта хрень без заглушки будет работать часа 4
-        table_of_target_value.to_csv("AirPrediction\\stabledata\\!TARGET_VALUE.csv", index=False, encoding="utf-8-sig") # DataFrame перевожу в .csv табличку в новой папке stabledata
-                                                                # Восклицательный знак, чтобы он сортирвался раньше чего бы то ни было (все остальные случаи тоже также)
+        TARGET_VALUES.output() # Эта хрень без заглушки будет работать часа 4
+                                                                # Результаты дописываются в CSV внутри output()
         # WEATHER_FEATURES = GettingWeatherRate()
         # table_of_weather_features = WEATHER_FEATURES.output()
         # table_of_weather_features.to_csv("AirPrediction\\stabledata\\!WEATHER_FEATURES.csv", index=False, encoding="utf-8-sig")
@@ -66,13 +47,14 @@ class GettingRealDataSet:
 # СТАТИЧЕСКАЯ ИНИЦИАЛИЗАЦИЯ
 class GettingTargetVariable: 
     def __init__(self):
-        self.client = OpenAI(
-            api_key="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",
-            base_url="https://api.groq.com/openai/v1",
-        )
+
         load_dotenv()
-        self.api_key = os.getenv("OPENAI_API_KEY") # Берет мои ключи 
-        self.base_url = os.getenv("OPENAI_BASE_URL")     
+        self.client = OpenAI(
+                    api_key=os.getenv("OPENAI_API_KEY"),
+                    base_url= os.getenv("OPENAI_BASE_URL")
+        )
+        self.TARGET_VALUE_CSV = Path(__file__).resolve().parents[2] / "stabledata" / "!TARGET_VALUE.csv"
+
         self.promt = """
                 Ты — детерминированный парсер Telegram-сообщений для формирования целевой переменной ML-модели.
 
@@ -244,12 +226,7 @@ class GettingTargetVariable:
 
     def get_singular_answer(self, chunk): # Получение ответа для единичного чанка данных, полученных из тг паблика
         
-        client = OpenAI(
-            api_key=self.api_key,
-            base_url=self.base_url
-        )
-
-        response = client.chat.completions.create(
+        response = self.client.chat.completions.create(
             model="gpt-6-luna",
             messages = [
                 {"role": "system", "content": self.promt},
@@ -316,8 +293,9 @@ class GettingTargetVariable:
         load_name = "GettingTargetVariable" # Все для вывода прогресса в консоль
         all_steps = len(chunks)
         cur_step = 1
+        self.TARGET_VALUE_CSV.parent.mkdir(parents=True, exist_ok=True)
 
-        for cur_chunck in chunks: # Просто каждый чанк закидваем локалку
+        for cur_chunck in chunks[2:]: # Просто каждый чанк закидваем локалку
             ans = self.get_singular_answer(cur_chunck)
             # print(cur_chunck)
             # print(ans)
@@ -326,18 +304,33 @@ class GettingTargetVariable:
                 continue
             ans = ans.split("\n") 
             print(ans)
+            chunk_rows = {"region": [], "date": [], "time": []}
             for cur_ans in ans:
                 cur_ans = cur_ans.split(";")
                 if len(cur_ans) == 3:
-                    dict_for_table_out["region"].append(cur_ans[0])
-                    dict_for_table_out["date"].append(cur_ans[1])
-                    dict_for_table_out["time"].append(cur_ans[2]) # Закидываем в наш DataFrame
+                    for column, value in zip(chunk_rows, cur_ans):
+                        chunk_rows[column].append(value)
+                        dict_for_table_out[column].append(value)
+
+            if chunk_rows["region"]:
+                chunk_table = pd.DataFrame(chunk_rows)
+                write_header = (
+                    not self.TARGET_VALUE_CSV.exists()
+                    or self.TARGET_VALUE_CSV.stat().st_size == 0
+                )
+                chunk_table.to_csv(
+                    self.TARGET_VALUE_CSV,
+                    mode="a",
+                    header=write_header,
+                    index=False,
+                    encoding="utf-8-sig" if write_header else "utf-8",
+                )
 
             print(cur_chunck)
             
             print(f"{load_name} -> {cur_step}/{all_steps}") # Вывод прогресса
             cur_step += 1
-            if cur_step == 6:
+            if cur_step == 3:
                 break # Заглушка до того момента, как вы посмотрите и оцените
              
         table_out = pd.DataFrame(dict_for_table_out)
@@ -722,6 +715,5 @@ class GettingStrategicValue: # Тая далает
 
 if __name__ == "__main__":
     data_set = GettingRealDataSet()
-    main_data = data_set.main() 
-    # static_data = data_set.main_static()
-
+    # main_data = data_set.main() 
+    static_data = data_set.main_static()
