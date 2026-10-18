@@ -4,7 +4,9 @@ import openmeteo_requests
 import requests_cache
 import time
 import numpy as np # тая добавила
-import holidays # тая добавила
+import holidays 
+from astral import Observer
+from astral.sun import sun
 
 import pandas as pd
 
@@ -478,6 +480,45 @@ class GettingTimeFeatures:  # Тайя делает
         df["is_holiday_ru"] = d.dt.date.isin(ru).astype(int)
         df["is_holiday_ua"] = d.dt.date.isin(ua).astype(int)
         return df
+    def sun_features(self, lat, lon, day):
+        obs = Observer(latitude=lat, longitude=lon)
+        try:
+            s = sun(obs, date=day, tzinfo="Europe/Moscow")
+            sunset_h = s["sunset"].hour + s["sunset"].minute / 60
+            sunrise_h = s["sunrise"].hour + s["sunrise"].minute / 60
+            dark_h = 24 - (sunset_h - sunrise_h)
+            polar = "no"
+        except ValueError:
+            sunset_h = None
+            if 4 <= day.month <= 9:   
+                polar = "day" # лето: полярный день
+                dark_h = 0
+            else:                            # зима: полярная ночь
+                polar = "night"
+                dark_h = 24
+                
+        return dark_h, sunset_h, polar
+    def add_sun(self, df):
+        regions = GettingWeatherRate().regions
+        df["_day"] = pd.to_datetime(df["date"]).dt.date        # ключ одного формата
+
+        pairs = df[["region", "_day"]].drop_duplicates()                    # уникальные пары
+        rows = []
+        for region, day in pairs.itertuples(index=False):
+            points = regions[region]
+            lat_c = (points[0][0] + points[1][0] + points[2][0])/3
+            lon_c = (points[0][1] + points[1][1] + points[2][1])/3
+            dark_h, sunset_h, polar = self.sun_features(lat_c, lon_c, day)
+            rows.append({"region": region, "_day": day,
+                         "dark_h": dark_h, "sunset_h": sunset_h, "polar": polar})
+        sun_table = pd.DataFrame(rows)
+
+        df = pd.merge(df, sun_table, on=["region", "_day"], how="left")
+        df["hours_to_sunset"] = np.where(df["polar"] == "day", 24,
+        np.where(df["polar"] == "night", 0, df["sunset_h"] - df["hour"]))                          
+
+        df = df.drop(columns=["_day", "sunset_h", "polar"])                         
+        return df
 class GettingStrategicValue: # Тайя далает
     def __init__(self):
         pass
@@ -488,10 +529,12 @@ if __name__ == "__main__":
     data_set = GettingRealDataSet()
     # main_data = data_set.main()
     static_data = data_set.main_static()
-    # tf = GettingTimeFeatures()
-    # sk = tf.make_skeleton()
-    # sk = sk.drop(columns=["datetime_hour"])
-    # sk["date"] = sk["date"].astype(str)
-    # print(tf.add_calendar(data_set.add_cyclic(sk)))
+    #tf = GettingTimeFeatures()
+    #sk = tf.make_skeleton()
+    #sk = sk.drop(columns=["datetime_hour"])
+    #sk["date"] = sk["date"].astype(str)
+    #res = tf.add_sun(tf.add_calendar(data_set.add_cyclic(sk))) 
+    #print(res)
+    #print(res.shape)
    
     
