@@ -568,7 +568,7 @@ if __name__ == "__main__":
     # res = sv.add_distance(tf.add_sun(tf.add_calendar(data_set.add_cyclic(sk)))) 
     #print(res)
     #print(res.shape)
-    print(res[["region", "dist_to_border_km"]].drop_duplicates())
-    print(res.shape)
+    # print(res[["region", "dist_to_border_km"]].drop_duplicates())
+    # print(res.shape)
    
     
