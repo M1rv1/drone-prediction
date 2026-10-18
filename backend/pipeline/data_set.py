@@ -521,9 +521,40 @@ class GettingTimeFeatures:  # Тайя делает
         return df
 class GettingStrategicValue: # Тайя далает
     def __init__(self):
-        pass
-    def function(self):
-        return
+        self.border = [
+            [52.321361, 32.487542],
+            [51.12807108164261, 35.15946110018769],
+            [50.300285107104294, 36.51077941068638],
+            [50.04265472237186, 38.166159810880565],
+            [49.57138933455493, 40.123823533690185],
+            [48.31071360852094, 39.868735800192056],
+            [47.24763104696261, 38.29128517944734]
+        ]
+    def add_distance(self, df):
+        regions = GettingWeatherRate().regions
+        dist = {}                                   # словарь: регион -> км
+        for region in df["region"].unique():           # каждый регион по одному разу
+            points = regions[region]
+            lat_c = (points[0][0] + points[1][0] + points[2][0])/3
+            lon_c = (points[0][1] + points[1][1] + points[2][1])/3
+            dist[region] = self.dist_to_border(lat_c, lon_c)
+        df["dist_to_border_km"] = df["region"].map(dist)
+        return df
+    def haversine(self, lat1, lon1, lat2, lon2):
+        R = 6371
+        phi1 = np.radians(lat1)
+        phi2 = np.radians(lat2)
+        d_phi = np.radians(lat2-lat1)
+        d_lambda = np.radians(lon2 - lon1)
+        a = np.sin(d_phi/2)**2 + np.cos(phi1) * np.cos(phi2) * np.sin(d_lambda/2)**2
+        return 2 * R * np.arcsin(np.sqrt(a))
+    def dist_to_border(self, lat, lon):
+        distances = []
+        for point in self.border:
+            d = self.haversine(lat, lon, point[0], point[1])
+            distances.append(d)
+        return min(distances)
+    
 ###
 if __name__ == "__main__":
     data_set = GettingRealDataSet()
@@ -533,8 +564,11 @@ if __name__ == "__main__":
     #sk = tf.make_skeleton()
     #sk = sk.drop(columns=["datetime_hour"])
     #sk["date"] = sk["date"].astype(str)
-    #res = tf.add_sun(tf.add_calendar(data_set.add_cyclic(sk))) 
+    #sv = GettingStrategicValue()
+    # res = sv.add_distance(tf.add_sun(tf.add_calendar(data_set.add_cyclic(sk)))) 
     #print(res)
     #print(res.shape)
+    print(res[["region", "dist_to_border_km"]].drop_duplicates())
+    print(res.shape)
    
     
