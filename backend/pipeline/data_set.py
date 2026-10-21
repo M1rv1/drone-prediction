@@ -48,7 +48,22 @@ class GettingRealDataSet:
         df["season_sin"] = np.sin(2 * np.pi * dt.dt.dayofyear / 365.25)
         df["season_cos"] = np.cos(2 * np.pi * dt.dt.dayofyear / 365.25)# время года
         return df 
-
+    def clean_target(self, path):
+        t = pd.read_csv(path)
+        t = t.rename(columns={"time": "hour"})     
+        fix = {"Башкортостан": "Республика Башкортостан",
+            "Калмыкия": "Республика Калмыкия",
+            "Марий Эл": "Республика Марий Эл",
+            "Мордовия": "Республика Мордовия",
+            "Мордовия? subject is Республика Мордовия": "Республика Мордовия",
+            "Татарстан": "Республика Татарстан",
+            "Республика Удмуртия": "Удмуртская Республика",
+            "Республика Чувашия": "Чувашская Республика"
+                                        
+        }
+        t["region"] = t["region"].replace(fix)
+        t = t.drop_duplicates()
+        return t
 # Все это прогоняется на наших компах, поэтому все результаты находяться в папаке stabledata
 # СТАТИЧЕСКАЯ ИНИЦИАЛИЗАЦИЯ
 class GettingTargetVariable: 
@@ -570,5 +585,5 @@ if __name__ == "__main__":
     #print(res.shape)
     # print(res[["region", "dist_to_border_km"]].drop_duplicates())
     # print(res.shape)
-   
+
     
