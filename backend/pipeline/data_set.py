@@ -569,7 +569,30 @@ class GettingStrategicValue: # Тайя далает
             d = self.haversine(lat, lon, point[0], point[1])
             distances.append(d)
         return min(distances)
-    
+class GettingHistoricalStats:  # Тайя делает
+    def __init__(self):
+        self.windows =  {"6h": 6, "12h": 12, "1d": 24, "2d": 48, "3d": 72, "7d": 168, "30d": 720}
+                             
+
+    def add_frequency(self, df, target):
+        df = df.copy()
+        target = target.copy()
+        target["alert"] = 1
+        df["_date"] = pd.to_datetime(df["date"]).dt.strftime("%Y-%m-%d")
+        target["_date"] = pd.to_datetime(target["date"]).dt.strftime("%Y-%m-%d")
+        df = pd.merge(df, target[["region", "_date", "hour", "alert"]],
+                      on=["region", "_date", "hour"], how="left")
+        df["alert"] = df["alert"].fillna(0)
+
+        df["_dt"] = pd.to_datetime(df["_date"]) + pd.to_timedelta(df["hour"], unit="h")
+        df = df.sort_values(["region", "_dt"])
+        for name, w in self.windows.items():
+            df[f"alerts_{name}"] = df.groupby("region")["alert"].transform(
+                    lambda s: s.shift(1).rolling(w).sum()
+                )                                          # твой цикл
+
+        df = df.drop(columns=['_date','_dt'])                      # помощники
+        return df
 ###
 if __name__ == "__main__":
     data_set = GettingRealDataSet()
