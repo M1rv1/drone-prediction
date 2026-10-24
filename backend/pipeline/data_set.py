@@ -3,8 +3,10 @@ import openmeteo_requests
 import requests_cache
 import time
 import os
+import holidays 
 
 import pandas as pd
+import numpy as np # тая добавила
 
 from datetime import datetime, timedelta, timezone
 from dotenv import load_dotenv
@@ -14,6 +16,8 @@ from retry_requests import retry
 from pathlib import Path
 from zoneinfo import ZoneInfo
 from skyfield import almanac
+from astral import Observer
+from astral.sun import sun
 
 
 class GettingRealDataSet:
@@ -23,26 +27,48 @@ class GettingRealDataSet:
     def main(self):
         # WEATHER_RATE = GettingWeatherRate()
         # WEATHER_RATE.function()
-
         
-        # Создаём объект для расчёта лунных признаков
         LUNAR_ILLUMINATION = GettingLunarIllumination()
-
-        # Получаем DataFrame с лунными признаками
         table_of_lunar_features = LUNAR_ILLUMINATION.function()
-
         
         # STRATEGIC_VALUE = GettingStrategicValue()
         # STRATEGIC_VALUE.function()
     
     def main_static(self):  # Статическая инициализация (инициализация, которая требует доступа к API с жесткими ограничениями или к локальным нейронам, поэтому воспроизводимость на сервере затруднена)
         TARGET_VALUES = GettingTargetVariable()
-        TARGET_VALUES.output() # Эта хрень без заглушки будет работать часа 4
-                                                                # Результаты дописываются в CSV внутри output()
-        # WEATHER_FEATURES = GettingWeatherRate()
-        # table_of_weather_features = WEATHER_FEATURES.output()
-        # table_of_weather_features.to_csv("AirPrediction\\stabledata\\!WEATHER_FEATURES.csv", index=False, encoding="utf-8-sig")
-    
+        table_of_target_value = TARGET_VALUES.output() # Эта хрень без заглушки будет работать часа 4
+        table_of_target_value.to_csv("AirPrediction\\stabledata\\!TARGET_VALUE.csv", index=False, encoding="utf-8-sig") # DataFrame перевожу в .csv табличку в новой папке stabledata
+                                                                    # Восклицательный знак, чтобы он сортирвался раньше чего бы то ни было (все остальные случаи тоже также)
+        WEATHER_FEATURES = GettingWeatherRate()
+        table_of_weather_features = WEATHER_FEATURES.output()
+        table_of_weather_features.to_csv("AirPrediction\\stabledata\\!WEATHER_FEATURES.csv", index=False, encoding="utf-8-sig")
+        
+    def add_cyclic(self, df):
+        dt = pd.to_datetime(df["date"]) + pd.to_timedelta(df["hour"], unit="h")   
+        df["hour_sin"] = np.sin(2 * np.pi * df["hour"] / 24)
+        df["hour_cos"] = np.cos(2 * np.pi * df["hour"] / 24)
+        df["weekday_sin"] = np.sin(2 * np.pi * dt.dt.dayofweek / 7)
+        df["weekday_cos"] = np.cos(2 * np.pi * dt.dt.dayofweek / 7) # день недели
+        df["season_sin"] = np.sin(2 * np.pi * dt.dt.dayofyear / 365.25)
+        df["season_cos"] = np.cos(2 * np.pi * dt.dt.dayofyear / 365.25)# время года
+        return df 
+      
+    def clean_target(self, path):
+        t = pd.read_csv(path)
+        t = t.rename(columns={"time": "hour"})     
+        fix = {"Башкортостан": "Республика Башкортостан",
+            "Калмыкия": "Республика Калмыкия",
+            "Марий Эл": "Республика Марий Эл",
+            "Мордовия": "Республика Мордовия",
+            "Мордовия? subject is Республика Мордовия": "Республика Мордовия",
+            "Татарстан": "Республика Татарстан",
+            "Республика Удмуртия": "Удмуртская Республика",
+            "Республика Чувашия": "Чувашская Республика"                          
+        }
+        t["region"] = t["region"].replace(fix)
+        t = t.drop_duplicates()
+        return t
+      
 # Все это прогоняется на наших компах, поэтому все результаты находяться в папаке stabledata
 # СТАТИЧЕСКАЯ ИНИЦИАЛИЗАЦИЯ
 class GettingTargetVariable: 
@@ -622,8 +648,7 @@ class GettingLunarIllumination:      #EGORRRRRRRR Далает
             return "Убывающий серп"
 
     def function(self):
-
-        # Начало периода: 1 августа 2023 года, 00:00 по Москве
+         # Начало периода: 1 августа 2023 года, 00:00 по Москве
         current_time = datetime(
             2023, 8, 1, 0, 0,
             tzinfo=self.moscow_tz
@@ -705,15 +730,146 @@ class GettingLunarIllumination:      #EGORRRRRRRR Далает
         table_out = pd.concat(table_out, ignore_index=True)
        #  Возвращаем таблицу в основной код программы
         return table_out
-
-class GettingStrategicValue: # Тая далает
+ 
+class GettingTimeFeatures:  # Тайя делает
     def __init__(self):
-        pass
-    def function(self):
-        return
+        self.regions = ["Республика Адыгея", "Республика Башкортостан", "Республика Бурятия", "Республика Алтай", "Республика Дагестан", "Республика Ингушетия", "Кабардино-Балкарская Республика", "Республика Калмыкия", "Карачаево-Черкесская Республика", "Республика Карелия", "Республика Коми", "Республика Марий Эл", "Республика Мордовия", "Республика Саха (Якутия)", "Республика Северная Осетия – Алания", "Республика Татарстан", "Республика Тыва", "Удмуртская Республика", "Республика Хакасия", "Чеченская Республика", "Чувашская Республика", "Алтайский край", "Краснодарский край", "Красноярский край", "Приморский край", "Ставропольский край", "Хабаровский край", "Амурская область", "Архангельская область", "Астраханская область", "Белгородская область", "Брянская область", "Владимирская область", "Волгоградская область", "Вологодская область", "Воронежская область", "Ивановская область", "Иркутская область", "Калининградская область", "Калужская область", "Камчатский край", "Кемеровская область", "Кировская область", "Костромская область", "Курганская область", "Курская область", "Ленинградская область", "Липецкая область", "Магаданская область", "Московская область", "Мурманская область", "Нижегородская область", "Новгородская область", "Новосибирская область", "Омская область", "Оренбургская область", "Орловская область", "Пензенская область", "Пермский край", "Псковская область", "Ростовская область", "Рязанская область", "Самарская область", "Саратовская область", "Сахалинская область", "Свердловская область", "Смоленская область", "Тамбовская область", "Тверская область", "Томская область", "Тульская область", "Тюменская область", "Ульяновская область", "Челябинская область", "Забайкальский край", "Ярославская область", "Москва", "Санкт-Петербург", "Еврейская автономная область", "Ненецкий автономный округ", "Ханты-Мансийский автономный округ – Югра", "Чукотский автономный округ", "Ямало-Ненецкий автономный округ"]
+        self.start = "2023-08-01 00:00:00"
+        self.end = "2026-10-14 00:00:00"
+        
+# только для тестов: генерирует таблицу date + hour
+    def make_skeleton(self):
+        hours = pd.date_range(start=self.start, end=self.end, freq="h")
+        skeleton = pd.DataFrame(index=pd.MultiIndex.from_product([self.regions, hours], names=["region", "datetime_hour"])).reset_index()
+        skeleton["date"] = skeleton["datetime_hour"].dt.date
+        skeleton["hour"] = skeleton["datetime_hour"].dt.hour
+        return skeleton
+    
+    def add_calendar(self, df):
+        d = pd.to_datetime(df["date"])
+        df["is_weekend"] = (d.dt.dayofweek >= 5).astype(int)
+            
+        ru = holidays.Russia(years=[2023, 2024, 2025, 2026])
+        ua = holidays.Ukraine(years=[2023, 2024, 2025, 2026])
+            
+        df["is_holiday_ru"] = d.dt.date.isin(ru).astype(int)
+        df["is_holiday_ua"] = d.dt.date.isin(ua).astype(int)
+        return df
+      
+    def sun_features(self, lat, lon, day):
+        obs = Observer(latitude=lat, longitude=lon)
+        try:
+            s = sun(obs, date=day, tzinfo="Europe/Moscow")
+            sunset_h = s["sunset"].hour + s["sunset"].minute / 60
+            sunrise_h = s["sunrise"].hour + s["sunrise"].minute / 60
+            dark_h = 24 - (sunset_h - sunrise_h)
+            polar = "no"
+        except ValueError:
+            sunset_h = None
+            if 4 <= day.month <= 9:   
+                polar = "day" # лето: полярный день
+                dark_h = 0
+            else:                            # зима: полярная ночь
+                polar = "night"
+                dark_h = 24
+                
+        return dark_h, sunset_h, polar
+      
+    def add_sun(self, df):
+        regions = GettingWeatherRate().regions
+        df["_day"] = pd.to_datetime(df["date"]).dt.date        # ключ одного формата
 
+        pairs = df[["region", "_day"]].drop_duplicates()                    # уникальные пары
+        rows = []
+        for region, day in pairs.itertuples(index=False):
+            points = regions[region]
+            lat_c = (points[0][0] + points[1][0] + points[2][0])/3
+            lon_c = (points[0][1] + points[1][1] + points[2][1])/3
+            dark_h, sunset_h, polar = self.sun_features(lat_c, lon_c, day)
+            rows.append({"region": region, "_day": day,
+                         "dark_h": dark_h, "sunset_h": sunset_h, "polar": polar})
+        sun_table = pd.DataFrame(rows)
 
+        df = pd.merge(df, sun_table, on=["region", "_day"], how="left")
+        df["hours_to_sunset"] = np.where(df["polar"] == "day", 24,
+        np.where(df["polar"] == "night", 0, df["sunset_h"] - df["hour"]))                          
+
+        df = df.drop(columns=["_day", "sunset_h", "polar"])                         
+        return df
+      
+class GettingStrategicValue: # Тайя далает
+    def __init__(self):
+        self.border = [
+            [52.321361, 32.487542],
+            [51.12807108164261, 35.15946110018769],
+            [50.300285107104294, 36.51077941068638],
+            [50.04265472237186, 38.166159810880565],
+            [49.57138933455493, 40.123823533690185],
+            [48.31071360852094, 39.868735800192056],
+            [47.24763104696261, 38.29128517944734]
+        ]
+    def add_distance(self, df):
+        regions = GettingWeatherRate().regions
+        dist = {}                                   # словарь: регион -> км
+        for region in df["region"].unique():           # каждый регион по одному разу
+            points = regions[region]
+            lat_c = (points[0][0] + points[1][0] + points[2][0])/3
+            lon_c = (points[0][1] + points[1][1] + points[2][1])/3
+            dist[region] = self.dist_to_border(lat_c, lon_c)
+        df["dist_to_border_km"] = df["region"].map(dist)
+        return df
+    def haversine(self, lat1, lon1, lat2, lon2):
+        R = 6371
+        phi1 = np.radians(lat1)
+        phi2 = np.radians(lat2)
+        d_phi = np.radians(lat2-lat1)
+        d_lambda = np.radians(lon2 - lon1)
+        a = np.sin(d_phi/2)**2 + np.cos(phi1) * np.cos(phi2) * np.sin(d_lambda/2)**2
+        return 2 * R * np.arcsin(np.sqrt(a))
+    def dist_to_border(self, lat, lon):
+        distances = []
+        for point in self.border:
+            d = self.haversine(lat, lon, point[0], point[1])
+            distances.append(d)
+        return min(distances)
+class GettingHistoricalStats:  # Тайя делает
+    def __init__(self):
+        self.windows =  {"6h": 6, "12h": 12, "1d": 24, "2d": 48, "3d": 72, "7d": 168, "30d": 720}
+                             
+
+    def add_frequency(self, df, target):
+        df = df.copy()
+        target = target.copy()
+        target["alert"] = 1
+        df["_date"] = pd.to_datetime(df["date"]).dt.strftime("%Y-%m-%d")
+        target["_date"] = pd.to_datetime(target["date"]).dt.strftime("%Y-%m-%d")
+        df = pd.merge(df, target[["region", "_date", "hour", "alert"]],
+                      on=["region", "_date", "hour"], how="left")
+        df["alert"] = df["alert"].fillna(0)
+
+        df["_dt"] = pd.to_datetime(df["_date"]) + pd.to_timedelta(df["hour"], unit="h")
+        df = df.sort_values(["region", "_dt"])
+        for name, w in self.windows.items():
+            df[f"alerts_{name}"] = df.groupby("region")["alert"].transform(
+                    lambda s: s.shift(1).rolling(w).sum()
+                )                                          # твой цикл
+
+        df = df.drop(columns=['_date','_dt'])                      # помощники
+        return df
+###
 if __name__ == "__main__":
     data_set = GettingRealDataSet()
-    # main_data = data_set.main() 
+    # main_data = data_set.main()
     static_data = data_set.main_static()
+    #tf = GettingTimeFeatures()
+    #sk = tf.make_skeleton()
+    #sk = sk.drop(columns=["datetime_hour"])
+    #sk["date"] = sk["date"].astype(str)
+    #sv = GettingStrategicValue()
+    # res = sv.add_distance(tf.add_sun(tf.add_calendar(data_set.add_cyclic(sk)))) 
+    #print(res)
+    #print(res.shape)
+    # print(res[["region", "dist_to_border_km"]].drop_duplicates())
+    # print(res.shape)
+
+    
