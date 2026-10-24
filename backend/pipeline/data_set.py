@@ -572,7 +572,7 @@ class GettingStrategicValue: # Тайя далает
 class GettingHistoricalStats:  # Тайя делает
     def __init__(self):
         self.windows =  {"6h": 6, "12h": 12, "1d": 24, "2d": 48, "3d": 72, "7d": 168, "30d": 720}
-                             
+        self.attack_counts = [5, 10, 20]                  
 
     def add_frequency(self, df, target):
         df = df.copy()
@@ -593,7 +593,30 @@ class GettingHistoricalStats:  # Тайя делает
 
         df = df.drop(columns=['_date','_dt'])                      # помощники
         return df
-###
+    def add_intervals(self, df, target):
+        df = df.copy()
+        t = target.copy()
+        t["_dt"] = pd.to_datetime(t["date"]) + pd.to_timedelta(t["hour"], unit="h")
+        t = t.sort_values(["region", "_dt"])
+
+        # 1. начала атак
+        t["gap"] = t.groupby("region")["_dt"].diff()
+        starts = t[t["gap"] != pd.Timedelta(hours=1)].copy()
+
+        # 2. интервалы и скользящие средние
+        starts["interval_h"] = starts.groupby("region")["_dt"].diff().dt.total_seconds() / 3600
+        cols = ["region", "_dt"]
+        for n in self.attack_counts:
+            starts[f"mean_int_{n}"] = starts.groupby("region")["interval_h"].transform(lambda s: s.rolling(n).mean())
+            cols.append(f"mean_int_{n}")
+
+        # 3. раздать на каждый час
+        df["_dt"] = pd.to_datetime(df["date"]) + pd.to_timedelta(df["hour"], unit="h")
+        df = pd.merge_asof(df.sort_values("_dt"),
+              starts[cols].sort_values("_dt"),
+              on="_dt", by="region", allow_exact_matches=False)
+        df = df.sort_values(["region", "_dt"]).drop(columns=["_dt"])
+        return df
 if __name__ == "__main__":
     data_set = GettingRealDataSet()
     # main_data = data_set.main()
