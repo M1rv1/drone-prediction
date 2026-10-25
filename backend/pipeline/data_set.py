@@ -39,11 +39,13 @@ class GettingRealDataSet:
         # TIME_FEATURES = GettingTimeFeatures()
         # table_of_time_features = TIME_FEATURES.output()
 
-        HISTORICAL_FEATURES = GettingHistoricalStats()
-        table_of_historical_features = HISTORICAL_FEATURES.add_frequency(TARGET)
-        print(table_of_historical_features.sample(20))
+        # HISTORICAL_FEATURES = GettingHistoricalStats()
+        # table_of_historical_features = HISTORICAL_FEATURES.add_frequency(TARGET)
+
+        GLOBAL_ATACKS_FEATURES = GettingGlobalAttackLags()
+        table_of_global_atack_features = GLOBAL_ATACKS_FEATURES.output(TARGET)
+        print(table_of_global_atack_features)
         
-    
     def main_static(self):  # Статическая инициализация (инициализация, которая требует доступа к API с жесткими ограничениями или к локальным нейронам, поэтому воспроизводимость на сервере затруднена)
         TARGET_VALUES = GettingTargetVariable()
         table_of_target_value = TARGET_VALUES.output() # Эта хрень без заглушки будет работать часа 4
@@ -901,12 +903,12 @@ class GettingGlobalAttackLags:     #егорчик-помидорчик дела
 
         # Собираем дату и час в единый временной показатель
         df["_dt"] = (
-            pd.to_datetime(df["date"], dayfirst=True).dt.normalize()
+            pd.to_datetime(df["date"], format="%Y-%m-%d").dt.normalize()
             + pd.to_timedelta(df["hour"], unit="h")
         )
 
         target["_dt"] = (
-            pd.to_datetime(target["date"], dayfirst=True).dt.normalize()
+            pd.to_datetime(target["date"], format="%Y-%m-%d").dt.normalize()
             + pd.to_timedelta(target["hour"], unit="h")
         )
 
@@ -964,12 +966,12 @@ class GettingGlobalAttackLags:     #егорчик-помидорчик дела
 
         # Объединяем дату и час
         df["_dt"] = (
-            pd.to_datetime(df["date"], dayfirst=True).dt.normalize()
+            pd.to_datetime(df["date"], format="%Y-%m-%d").dt.normalize()
             + pd.to_timedelta(df["hour"], unit="h")
         )
 
         target["_dt"] = (
-            pd.to_datetime(target["date"], dayfirst=True).dt.normalize()
+            pd.to_datetime(target["date"], format="%Y-%m-%d").dt.normalize()
             + pd.to_timedelta(target["hour"], unit="h")
         )
 
@@ -1018,6 +1020,12 @@ class GettingGlobalAttackLags:     #егорчик-помидорчик дела
         df = df.drop(columns=["_dt"])
 
         return df
+
+    def output(self, target):
+        df = GettingTimeFeatures().make_skeleton()
+        out = self.add_global_attack_trend(self.add_global_attack_counts(df, target), target)
+        out = out.drop(columns=['datetime_hour'])
+        return out
 
 ###
 if __name__ == "__main__":
