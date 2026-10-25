@@ -875,7 +875,7 @@ class GettingHistoricalStats:  # Тайя делает
     def add_intervals(self, df, target):
         df = df.copy()
         t = target.copy()
-        t["_dt"] = pd.to_datetime(t["date"]) + pd.to_timedelta(t["hour"], unit="h")
+        t["_dt"] = (pd.to_datetime(t["date"]) + pd.to_timedelta(t["hour"], unit="h")).astype("datetime64[ns]")
         t = t.sort_values(["region", "_dt"])
 
         # 1. начала атак
@@ -890,7 +890,7 @@ class GettingHistoricalStats:  # Тайя делает
             cols.append(f"mean_int_{n}")
 
         # 3. раздать на каждый час
-        df["_dt"] = pd.to_datetime(df["date"]) + pd.to_timedelta(df["hour"], unit="h")
+        df["_dt"] = (pd.to_datetime(df["date"]) + pd.to_timedelta(df["hour"], unit="h")).astype("datetime64[ns]")
         df = pd.merge_asof(df.sort_values("_dt"),
               starts[cols].sort_values("_dt"),
               on="_dt", by="region", allow_exact_matches=False)
