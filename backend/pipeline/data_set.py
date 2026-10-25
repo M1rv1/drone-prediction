@@ -4,7 +4,7 @@ import requests_cache
 import time
 import os
 import holidays 
-
+from geopy.distance import geodesic
 import pandas as pd
 import numpy as np # тая добавила
 
@@ -830,18 +830,11 @@ class GettingStrategicValue: # Тайя далает
             dist[region] = self.dist_to_border(lat_c, lon_c)
         df["dist_to_border_km"] = df["region"].map(dist)
         return df
-    def haversine(self, lat1, lon1, lat2, lon2):
-        R = 6371
-        phi1 = np.radians(lat1)
-        phi2 = np.radians(lat2)
-        d_phi = np.radians(lat2-lat1)
-        d_lambda = np.radians(lon2 - lon1)
-        a = np.sin(d_phi/2)**2 + np.cos(phi1) * np.cos(phi2) * np.sin(d_lambda/2)**2
-        return 2 * R * np.arcsin(np.sqrt(a))
+    
     def dist_to_border(self, lat, lon):
         distances = []
         for point in self.border:
-            d = self.haversine(lat, lon, point[0], point[1])
+            d = geodesic((lat, lon), (point[0], point[1])).km
             distances.append(d)
         return min(distances)
     

@@ -8,3 +8,4 @@ httx==0.28.1
 holidays==0.106
 astral==3.2
 dotenv==0.9.9
+geopy==2.5.0
