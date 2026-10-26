@@ -837,7 +837,13 @@ class GettingStrategicValue: # Тайя далает
             d = geodesic((lat, lon), (point[0], point[1])).km
             distances.append(d)
         return min(distances)
-    
+    def output(self):
+        r = pd.read_csv("AirPrediction/stabledata/!REFINERIES.csv", encoding="utf-8-sig")
+        g = r.groupby("region").agg(npz_count=("name", "count"),
+                                    npz_capacity=("capacity_mt", "sum")).reset_index()
+        regions = pd.DataFrame({"region": list(GettingWeatherRate().regions.keys())})
+        res = pd.merge(regions, g, on="region", how="left")
+        return res.fillna(0)
 class GettingHistoricalStats:  # Тайя делает
     def __init__(self):
         self.windows =  {"6h": 6, "12h": 12, "1d": 24, "2d": 48, "3d": 72, "7d": 168, "30d": 720}
