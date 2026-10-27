@@ -29,8 +29,7 @@ class GettingRealDataSet:
         pass
         
     def main(self):
-        TARGET = pd.read_csv("AirPrediction/stabledata/!TARGET_VALUE.csv", encoding="utf-8-sig")
-
+        TARGET = self.clean_target("AirPrediction/stabledata/!TARGET_VALUE.csv")
         # WEATHER_FEATURES = GettingWeatherRate()
         # table_of_weather_features = WEATHER_FEATURES.function()
         
@@ -43,8 +42,10 @@ class GettingRealDataSet:
         # TIME_FEATURES = GettingTimeFeatures()
         # table_of_time_features = TIME_FEATURES.output()
 
-        # HISTORICAL_FEATURES = GettingHistoricalStats()
-        # table_of_historical_features = HISTORICAL_FEATURES.add_frequency(TARGET)
+        HISTORICAL_FEATURES = GettingHistoricalStats()
+        table_of_historical_features = HISTORICAL_FEATURES.output(TARGET)
+        print(table_of_historical_features.sample(20))
+      
 
         # GLOBAL_ATACKS_FEATURES = GettingGlobalAttackLags()
         # table_of_global_atack_features = GLOBAL_ATACKS_FEATURES.output(TARGET)
@@ -845,38 +846,71 @@ class GettingStrategicValue: # Тайя далает
             dist[region] = self.dist_to_border(lat_c, lon_c)
         df["dist_to_border_km"] = df["region"].map(dist)
         return df
-    def haversine(self, lat1, lon1, lat2, lon2):
-        R = 6371
-        phi1 = np.radians(lat1)
-        phi2 = np.radians(lat2)
-        d_phi = np.radians(lat2-lat1)
-        d_lambda = np.radians(lon2 - lon1)
-        a = np.sin(d_phi/2)**2 + np.cos(phi1) * np.cos(phi2) * np.sin(d_lambda/2)**2
-        return 2 * R * np.arcsin(np.sqrt(a))
+    
     def dist_to_border(self, lat, lon):
         distances = []
         for point in self.border:
-            d = self.haversine(lat, lon, point[0], point[1])
+            d = geodesic((lat, lon), (point[0], point[1])).km
             distances.append(d)
         return min(distances)
-    
+    def output(self):
+        r = pd.read_csv("AirPrediction/stabledata/!REFINERIES.csv", encoding="utf-8-sig")
+        g = r.groupby("region").agg(npz_count=("name", "count"),
+                                    npz_capacity=("capacity_mt", "sum")).reset_index()
+        regions = pd.DataFrame({"region": list(GettingWeatherRate().regions.keys())})
+        res = pd.merge(regions, g, on="region", how="left")
+        return res.fillna(0)
 class GettingHistoricalStats:  # Тайя делает
     def __init__(self):
         self.windows =  {"6h": 6, "12h": 12, "1d": 24, "2d": 48, "3d": 72, "7d": 168, "30d": 720}
+        self.attack_counts = [5, 10, 20]   
+    def output(self, target):
+        df = GettingTimeFeatures().make_skeleton().drop(columns=["datetime_hour"])
+        df = self.add_frequency(df, target)
+        df = self.add_intervals(df, target)
+        return df               
 
-    def add_frequency(self, target):
-        df = GettingTimeFeatures().make_skeleton()
-        target = target.copy().rename(columns={"time": "hour"})
+    def add_frequency(self, df, target):
+        df = df.copy()
+        target = target.copy()
         target["alert"] = 1
         df["_date"] = pd.to_datetime(df["date"]).dt.strftime("%Y-%m-%d")
         target["_date"] = pd.to_datetime(target["date"]).dt.strftime("%Y-%m-%d")
         df = pd.merge(df, target[["region", "_date", "hour", "alert"]],
-                      on=["region", "_date", "hour"], how="left")
+                    on=["region", "_date", "hour"], how="left")
         df["alert"] = df["alert"].fillna(0)
         df["_dt"] = pd.to_datetime(df["_date"]) + pd.to_timedelta(df["hour"], unit="h")
         df = df.sort_values(["region", "_dt"])
         for name, w in self.windows.items():
             df[f"alerts_{name}"] = df.groupby("region")["alert"].transform(
+                lambda s: s.shift(1).rolling(w).sum()
+            )                                          # твой цикл
+        df = df.drop(columns=['_date','_dt'])                      # помощники
+        return df
+    def add_intervals(self, df, target):
+        df = df.copy()
+        t = target.copy()
+        t["_dt"] = (pd.to_datetime(t["date"]) + pd.to_timedelta(t["hour"], unit="h")).astype("datetime64[ns]")
+        t = t.sort_values(["region", "_dt"])
+
+        # 1. начала атак
+        t["gap"] = t.groupby("region")["_dt"].diff()
+        starts = t[t["gap"] != pd.Timedelta(hours=1)].copy()
+
+        # 2. интервалы и скользящие средние
+        starts["interval_h"] = starts.groupby("region")["_dt"].diff().dt.total_seconds() / 3600
+        cols = ["region", "_dt"]
+        for n in self.attack_counts:
+            starts[f"mean_int_{n}"] = starts.groupby("region")["interval_h"].transform(lambda s: s.rolling(n).mean())
+            cols.append(f"mean_int_{n}")
+
+        # 3. раздать на каждый час
+        df["_dt"] = (pd.to_datetime(df["date"]) + pd.to_timedelta(df["hour"], unit="h")).astype("datetime64[ns]")
+        df = pd.merge_asof(df.sort_values("_dt"),
+              starts[cols].sort_values("_dt"),
+              on="_dt", by="region", allow_exact_matches=False)
+        df = df.sort_values(["region", "_dt"]).drop(columns=["_dt"])
+        return df
                     lambda s: s.shift(1).rolling(w).sum()
                 )                                          # твой цикл
         df = df.drop(columns=['_date','_dt', 'datetime_hour'])                    # помощники
