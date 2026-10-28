@@ -7,7 +7,7 @@ import holidays
 import math 
 
 import pandas as pd
-import numpy as np # тая добавила
+import numpy as np 
 
 from datetime import datetime, timedelta, timezone
 from dotenv import load_dotenv
@@ -27,37 +27,64 @@ from pyproj import Geod
 class GettingRealDataSet:
     def __init__(self):
         pass
+
+    def print_message(self, message):
+        print("="*45)
+        print(message)
+        print("="*45)
+        print()
         
     def main(self):
-        TARGET = self.clean_target("AirPrediction/stabledata/!TARGET_VALUE.csv")
-        # WEATHER_FEATURES = GettingWeatherRate()
-        # table_of_weather_features = WEATHER_FEATURES.function()
-        
-        # LUNAR_FEATURES = GettingLunarIllumination()
-        # table_of_lunar_features = LUNAR_FEATURES.function()
-        
-        # STRATEGIC_FEATURES = GettingStrategicValue()
-        # table_of_lunar_features = STRATEGIC_FEATURES.function()
+        OUTPUT = None
 
-        # TIME_FEATURES = GettingTimeFeatures()
-        # table_of_time_features = TIME_FEATURES.output()
+        TARGET = self.clean_target('AirPrediction\\stabledata\\!TARGET_VALUE.csv')
+        self.print_message("0/8 - TARGET")
+
+        table_of_weather_features = pd.read_csv("AirPrediction\\stabledata\\!WEATHER_FEATURES.csv", encoding="utf-8-sig")
+        self.print_message("1/8 - table_of_weather_features")
+        
+        LUNAR_FEATURES = GettingLunarIllumination()
+        table_of_lunar_features = LUNAR_FEATURES.function()
+        self.print_message("2/8 - table_of_lunar_features")
+        OUTPUT = pd.merge(table_of_lunar_features, table_of_weather_features, on=['region', 'date', 'hour'], how='left')
+        
+        STRATEGIC_FEATURES = GettingStrategicValue()
+        table_of_strategic_features = STRATEGIC_FEATURES.output() 
+        self.print_message("3/8 - table_of_strategic_features")
+        OUTPUT = pd.merge(OUTPUT, table_of_strategic_features, on=['region', 'date', 'hour'], how='left')
+
+        TIME_FEATURES = GettingTimeFeatures()
+        table_of_time_features = TIME_FEATURES.output()
+        self.print_message("4/8 - table_of_time_features")
+        OUTPUT = pd.merge(OUTPUT, table_of_time_features, on=['region', 'date', 'hour'], how='left')
 
         HISTORICAL_FEATURES = GettingHistoricalStats()
         table_of_historical_features = HISTORICAL_FEATURES.output(TARGET)
-        print(table_of_historical_features.sample(20))
-      
+        self.print_message("5/8 - table_of_historical_features")
+        merged = self.normalize_keys(OUTPUT).merge(self.normalize_keys(table_of_historical_features), on=["region", "date", "hour"], how="left", validate="one_to_one", indicator=True)    
+        OUTPUT = merged.drop(columns="_merge")
+        
+        GLOBAL_ATACKS_FEATURES = GettingGlobalAttackLags()
+        table_of_global_atack_features = GLOBAL_ATACKS_FEATURES.output(TARGET)
+        self.print_message("6/8 - table_of_global_atack_features")
+        merged = self.normalize_keys(OUTPUT).merge(self.normalize_keys(table_of_global_atack_features), on=["region", "date", "hour"], how="left", validate="one_to_one", indicator=True)    
+        OUTPUT = merged.drop(columns="_merge")
 
-        # GLOBAL_ATACKS_FEATURES = GettingGlobalAttackLags()
-        # table_of_global_atack_features = GLOBAL_ATACKS_FEATURES.output(TARGET)
-
-        # NEIGHBORS_FEATURES = GettingNeighborsValues()
-        # table_of_neighbor_features = NEIGHBORS_FEATURES.output(TARGET)
+        NEIGHBORS_FEATURES = GettingNeighborsValues()
+        table_of_neighbor_features = NEIGHBORS_FEATURES.output(TARGET)
+        self.print_message("7/8 - table_of_neighbor_features")
+        merged = self.normalize_keys(OUTPUT).merge(self.normalize_keys(table_of_neighbor_features), on=["region", "date", "hour"], how="left", validate="one_to_one", indicator=True)    
+        OUTPUT = merged.drop(columns="_merge")
 
         GEO_SPACE_FEATURES = GettingGeoSpaceValue()
         table_of_geo_space_features = GEO_SPACE_FEATURES.output(TARGET)
-        print(table_of_geo_space_features.sample(40))
-        
-        
+        self.print_message("8/8 - table_of_global_atack_features")
+        OUTPUT = pd.merge(OUTPUT, table_of_geo_space_features, on=['region', 'date', 'hour'], how='left')
+
+        OUTPUT = self.add_cyclic(OUTPUT)
+
+        return OUTPUT
+
         
     def main_static(self):  # Статическая инициализация (инициализация, которая требует доступа к API с жесткими ограничениями или к локальным нейронам, поэтому воспроизводимость на сервере затруднена)
         # TARGET_VALUES = GettingTargetVariable()
@@ -65,7 +92,14 @@ class GettingRealDataSet:
     
         WEATHER_FEATURES = GettingWeatherRate()
         table_of_weather_features = WEATHER_FEATURES.output()
+        table_of_weather_features.to_csv('AirPrediction\\stabledata\\!WEATHER_FEATURES.csv', index=False)
         
+    def normalize_keys(self, df):
+            df = df.copy()
+            df["region"] = df["region"].astype("string").str.strip()
+            df["date"] = pd.to_datetime(df["date"]).dt.strftime("%Y-%m-%d")
+            df["hour"] = pd.to_numeric(df["hour"]).astype("int64")
+            return df
     
     def add_cyclic(self, df):
         dt = pd.to_datetime(df["date"]) + pd.to_timedelta(df["hour"], unit="h")   
@@ -477,6 +511,72 @@ class GettingWeatherRate: # Здесь тоже будет использова�
             "Чукотский автономный округ": [[68.51055905518406, 164.76927100035735], [64.75592058976905, 172.02374373693084], [67.50771323171331, -179.8289253435327]],
             "Ямало-Ненецкий автономный округ": [[70.06478636293643, 70.3983911298984], [64.45283990367591, 73.65034418926862], [68.05601392799468, 79.80268781510419]],
         } # Стоит закглушка ввиде комметария
+        
+    def _fetch_hourly(self, url, params, load_name):
+        max_attempts = 3
+        for attempt in range(1, max_attempts + 1):
+            try:
+                return self.openmeteo.weather_api(url, params=params)[0].Hourly()
+            except Exception as e:
+                error = str(e).lower()
+                if "minutely api request limit exceeded" in error:
+                    delay = 60
+                    reason = "Минутный лимит Open-Meteo"
+                elif "hourly api request limit exceeded" in error:
+                    delay = 60 * 60
+                    reason = "Часовой лимит Open-Meteo"
+                elif "timeout" in error or "timed out" in error:
+                    delay = min(2 ** attempt, 30)
+                    reason = "Таймаут Open-Meteo"
+                else:
+                    raise
+
+                if attempt == max_attempts:
+                    raise
+
+                print(
+                    f"{load_name} -> {reason}; "
+                    f"повтор {attempt + 1}/{max_attempts} через {delay} сек."
+                )
+                time.sleep(delay)
+
+    def _fetch_hourly_values(self, url, params, load_name, depth=0):
+        try:
+            response = self._fetch_hourly(url, params, load_name)
+            return [
+                response.Variables(index).ValuesAsNumpy()
+                for index in range(len(params["hourly"]))
+            ]
+        except Exception as e:
+            start = pd.Timestamp(params["start_date"])
+            end = pd.Timestamp(params["end_date"])
+            if (
+                "timeout" not in str(e).lower()
+                and "timed out" not in str(e).lower()
+            ) or depth >= 5 or (end - start).days <= 1:
+                raise
+
+            midpoint = start + (end - start) // 2
+            first_params = params.copy()
+            first_params["end_date"] = midpoint.strftime("%Y-%m-%d")
+            second_params = params.copy()
+            second_params["start_date"] = (midpoint + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
+
+            print(
+                f"{load_name} -> Таймаут Open-Meteo; "
+                f"разбиваю период {start.date()}—{end.date()} на части."
+            )
+            first_values = self._fetch_hourly_values(
+                url, first_params, load_name, depth + 1
+            )
+            second_values = self._fetch_hourly_values(
+                url, second_params, load_name, depth + 1
+            )
+            return [
+                np.concatenate([first, second])
+                for first, second in zip(first_values, second_values)
+            ]
+
     def output(self):
         load_name = "GettingWeatherRate"
         all_steps = len(self.regions) * 2 * 3
@@ -488,7 +588,7 @@ class GettingWeatherRate: # Здесь тоже будет использова�
             for i in range(0, len(points)): # Перебираю каждую точку субъекта
                 latitude, longitude = points[i][0], points[i][1]
                 # [["2023-08-30", "2024-09-19"], ["2024-09-19", "2025-09-19"], ["2025-09-20", "2026-10-14"]]
-                for time1, time2 in [["2023-08-30", "2025-04-22"], ["2025-04-23", "2026-10-14"]]: # Перебираю каждый период
+                for time1, time2 in [["2023-08-30", "2024-09-19"], ["2024-09-19", "2025-09-19"], ["2025-09-20", "2026-10-14"]]: # Перебираю каждый период
                                     # разделение на эти дипазоны обусловлено ограничениями самого API - просто не дает столько данных выдать за один раз
                     params_1 = { # Параметры для передачи самой API 1 
                         "latitude": latitude,
@@ -534,41 +634,17 @@ class GettingWeatherRate: # Здесь тоже будет использова�
                         "timezone": "Europe/Moscow",
                         "models": "gfs_seamless",
                     }
-                    for attempt in (1, 2): # Две попытки так как мы timeout максимально возможный выбрали, поэтому этого 100% будет достаточно
-                        try:
-                            response_1 = self.openmeteo.weather_api(
-                                "https://archive-api.open-meteo.com/v1/archive",
-                                params=params_1,
-                            )[0].Hourly() 
-                            break
+                    response_1 = self._fetch_hourly(
+                        "https://archive-api.open-meteo.com/v1/archive",
+                        params_1,
+                        load_name,
+                    )
 
-                        except Exception as e:
-                            if "Minutely API request limit exceeded" in str(e):
-                                print(f"{load_name} -> Лимит 1 мин. Ожидание 60 секунд") # Что делать если лимит на минуту превышен
-                                time.sleep(60)
-                            elif "Hourly API request limit exceeded" in str(e):
-                                print(f"{load_name} -> Лимит 1 час. Ожидание 60 минут") # Что делать если лимит на час превышен
-                                time.sleep(60*60)
-                            else:
-                                raise
-                    
-                    for attempt in (1, 2): 
-                        try:
-                            response_2 = self.openmeteo.weather_api(
-                                "https://historical-forecast-api.open-meteo.com/v1/forecast",
-                                params=params_2,
-                            )[0].Hourly()
-                            break
-
-                        except Exception as e:
-                            if "Minutely API request limit exceeded" in str(e): # Что делать если лимит на минуту превышен
-                                print(f"{load_name} -> Лимит 1 мин. Ожидание 60 секунд")
-                                time.sleep(60)
-                            elif "Hourly API request limit exceeded" in str(e): # Что делать если лимит на час превышен
-                                print(f"{load_name} -> Лимит 1 час. Ожидание 60 минут")
-                                time.sleep(60*60)
-                            else:
-                                raise
+                    response_2_values = self._fetch_hourly_values(
+                        "https://historical-forecast-api.open-meteo.com/v1/forecast",
+                        params_2,
+                        load_name,
+                    )
                                 
                     # 
                     # Именно поэтому у нас было два набора параметров, так как ветер на высоте 500+ метров не по одному источнику получается
@@ -597,12 +673,12 @@ class GettingWeatherRate: # Здесь тоже будет использова�
                         f"wind_speed_100m_{i + 1}":              response_1.Variables(10).ValuesAsNumpy(),
                         f"wind_dir_100m_{i + 1}":                response_1.Variables(11).ValuesAsNumpy(),
 
-                        f"wind_speed_500m_{i + 1}":              response_2.Variables(0).ValuesAsNumpy(),
-                        f"wind_direction_500m_{i + 1}":          response_2.Variables(1).ValuesAsNumpy(),
-                        f"geopotential_height_950hPa_{i + 1}":   response_2.Variables(2).ValuesAsNumpy(),
-                        f"wind_speed_1000m_{i + 1}":             response_2.Variables(3).ValuesAsNumpy(),
-                        f"wind_direction_1000m_{i + 1}":         response_2.Variables(4).ValuesAsNumpy(),
-                        f"geopotential_height_900hPa_{i + 1}":   response_2.Variables(5).ValuesAsNumpy()
+                        f"wind_speed_500m_{i + 1}":              response_2_values[0],
+                        f"wind_direction_500m_{i + 1}":          response_2_values[1],
+                        f"geopotential_height_950hPa_{i + 1}":   response_2_values[2],
+                        f"wind_speed_1000m_{i + 1}":             response_2_values[3],
+                        f"wind_direction_1000m_{i + 1}":         response_2_values[4],
+                        f"geopotential_height_900hPa_{i + 1}":   response_2_values[5]
                     }))
                     # i + 1, так как у нас в итоговой таблице будет три набора параметров, а их нужно нумеровать как-то
                     if len(cur_region_frame) == 6: # Если последний в этом регионе
@@ -736,7 +812,7 @@ class GettingLunarIllumination:      #EGORRRRRRRR Далает
                     moment.strftime("%Y-%m-%d")
                     for moment in moscow_times
                 ],
-                "time": [
+                "hour": [
                     f"{moment.hour:02d}"
                     for moment in moscow_times
                 ],
@@ -752,6 +828,7 @@ class GettingLunarIllumination:      #EGORRRRRRRR Далает
             }))
         table_out = pd.concat(table_out, ignore_index=True)
        #  Возвращаем таблицу в основной код программы
+        table_out['hour'] = table_out['hour'].astype('int')
         return table_out
  
 class GettingTimeFeatures:  # Тайя делает
@@ -854,12 +931,31 @@ class GettingStrategicValue: # Тайя далает
             distances.append(d)
         return min(distances)
     def output(self):
-        r = pd.read_csv("AirPrediction/stabledata/!REFINERIES.csv", encoding="utf-8-sig")
+        r = pd.read_csv("AirPrediction\\stabledata\\refines_of_regions.csv", encoding="utf-8-sig")
         g = r.groupby("region").agg(npz_count=("name", "count"),
                                     npz_capacity=("capacity_mt", "sum")).reset_index()
         regions = pd.DataFrame({"region": list(GettingWeatherRate().regions.keys())})
         res = pd.merge(regions, g, on="region", how="left")
-        return res.fillna(0)
+        res = res.fillna(0)
+        res = self.add_distance(res)
+
+        time_features = GettingTimeFeatures()
+        time_features.start = "2023-08-30 00:00:00"
+        time_features.end = "2026-10-14 00:00:00"
+
+        hourly = time_features.make_skeleton().drop(columns="datetime_hour")
+        hourly["date"] = hourly["date"].astype(str)
+
+        hourly = hourly.merge(
+            res,
+            on="region",
+            how="left",
+            validate="many_to_one",
+        )
+
+        return hourly
+    
+
 class GettingHistoricalStats:  # Тайя делает
     def __init__(self):
         self.windows =  {"6h": 6, "12h": 12, "1d": 24, "2d": 48, "3d": 72, "7d": 168, "30d": 720}
@@ -882,11 +978,12 @@ class GettingHistoricalStats:  # Тайя делает
         df["_dt"] = pd.to_datetime(df["_date"]) + pd.to_timedelta(df["hour"], unit="h")
         df = df.sort_values(["region", "_dt"])
         for name, w in self.windows.items():
-            df[f"alerts_{name}"] = df.groupby("region")["alert"].transform(
+            df[f"region_alerts_{name}"] = df.groupby("region")["alert"].transform(
                 lambda s: s.shift(1).rolling(w).sum()
             )                                          # твой цикл
         df = df.drop(columns=['_date','_dt'])                      # помощники
         return df
+    
     def add_intervals(self, df, target):
         df = df.copy()
         t = target.copy()
@@ -901,8 +998,8 @@ class GettingHistoricalStats:  # Тайя делает
         starts["interval_h"] = starts.groupby("region")["_dt"].diff().dt.total_seconds() / 3600
         cols = ["region", "_dt"]
         for n in self.attack_counts:
-            starts[f"mean_int_{n}"] = starts.groupby("region")["interval_h"].transform(lambda s: s.rolling(n).mean())
-            cols.append(f"mean_int_{n}")
+            starts[f"region_mean_int_{n}"] = starts.groupby("region")["interval_h"].transform(lambda s: s.rolling(n).mean())
+            cols.append(f"region_mean_int_{n}")
 
         # 3. раздать на каждый час
         df["_dt"] = (pd.to_datetime(df["date"]) + pd.to_timedelta(df["hour"], unit="h")).astype("datetime64[ns]")
@@ -910,10 +1007,6 @@ class GettingHistoricalStats:  # Тайя делает
               starts[cols].sort_values("_dt"),
               on="_dt", by="region", allow_exact_matches=False)
         df = df.sort_values(["region", "_dt"]).drop(columns=["_dt"])
-        return df
-                    lambda s: s.shift(1).rolling(w).sum()
-                )                                          # твой цикл
-        df = df.drop(columns=['_date','_dt', 'datetime_hour'])                    # помощники
         return df
 
 
@@ -990,7 +1083,7 @@ class GettingGlobalAttackLags:     #егорчик-помидорчик дела
                 min_periods=window
             ).sum()
 
-            df[f"global_attacks_{name}"] = df["_dt"].map(
+            df[f"global_alerts_{name}"] = df["_dt"].map(
                 rolling_counts
             )
 
@@ -1110,13 +1203,7 @@ class GettingNeighborsValues:
         df["_dt"] = pd.to_datetime(df["_date"]) + pd.to_timedelta(df["hour"], unit="h")
         df = df.sort_values(["region", "_dt"]).reset_index(drop=True)
 
-        # === 2. Self-фичи (как в оригинале) ===
-        for name, w in self.windows.items():
-            df[f"alerts_{name}"] = df.groupby("region")["alert"].transform(
-                lambda s: s.shift(1).rolling(w).sum()
-            )
-
-        # === 3. Раскрытие алертов на соседей ===
+        # === 2. Раскрытие алертов на соседей ===
         # Для каждого алерта в регионе n — строка для каждого соседа r
         nbr_rows = []
         for _, row in target.iterrows():
@@ -1142,13 +1229,13 @@ class GettingNeighborsValues:
         df["nbr_alert"] = df["nbr_alert"].fillna(0)
         df = df.sort_values(["region", "_dt"]).reset_index(drop=True)
 
-        # === 4. Rolling по nbr_alert — точно как для self ===
+        # === 3. Rolling по алертам соседних регионов ===
         for name, w in self.windows.items():
-            df[f"alerts_{name}_neighbors"] = df.groupby("region")["nbr_alert"].transform(
+            df[f"neighbors_alerts_{name}"] = df.groupby("region")["nbr_alert"].transform(
                 lambda s: s.shift(1).rolling(w).sum()
             )
 
-        df = df.drop(columns=["_date", "_dt", "nbr_alert"])
+        df = df.drop(columns=["_date", "_dt", "nbr_alert", "datetime_hour", "alert"])
         return df
     
 class GettingGeoSpaceValue:
@@ -1573,7 +1660,7 @@ class GettingGeoSpaceValue:
                     for moment in moscow_times
                     ],
 
-                "time": [
+                "hour": [
                     f"{moment.hour:02d}"
                     for moment in moscow_times
                 ],
@@ -1611,7 +1698,7 @@ class GettingGeoSpaceValue:
         target_table['mounth'] = target_table['mounth'].astype(int)
         target_table['day'] = target_table['day'].astype(int)
         target_table = target_table.sort_values(
-            by=['year', 'mounth', 'day', 'time'],
+            by=['year', 'mounth', 'day', 'hour'],
         )
         target_table = self.clean_target(target_table)
 
@@ -1621,17 +1708,20 @@ class GettingGeoSpaceValue:
         fillin_table['year'] = fillin_table['year'].astype(int)
         fillin_table['mounth'] = fillin_table['mounth'].astype(int)
         fillin_table['day'] = fillin_table['day'].astype(int)
+        fillin_table['date'] = pd.to_datetime(
+            fillin_table[['year', 'mounth', 'day']].rename(
+                columns={'mounth': 'month'}
+            )
+        ).dt.strftime('%Y-%m-%d')
         fillin_table = fillin_table.sort_values(
-            by=['year', 'mounth', 'day', 'time'],
+            by=['year', 'mounth', 'day', 'hour'],
         )
 
         fillin_table = fillin_table.reset_index(drop=True)
-        fillin_table['_dt'] = pd.to_datetime(
-        fillin_table['year'].astype(str) + '-' +
-        fillin_table['mounth'].astype(str).str.zfill(2) + '-' +
-        fillin_table['day'].astype(str).str.zfill(2) + ' ' +
-        fillin_table['time'].astype(str).str.zfill(2) + ':00:00'
-        )   
+        fillin_table['_dt'] = (
+            pd.to_datetime(fillin_table['date'])
+            + pd.to_timedelta(fillin_table['hour'].astype(int), unit='h')
+        )
         risk_counter = defaultdict(int)
 
         from_region_to_neighbors = {}
@@ -1656,7 +1746,7 @@ class GettingGeoSpaceValue:
         name = "GettingGeoSpaceValue"
         for i in range(len(target_table)):
             print(name, "->", i, "/", len(target_table))
-            region, year, mounth, day, time = target_table.iloc[i]["region"], target_table.iloc[i]["year"], target_table.iloc[i]["mounth"], target_table.iloc[i]["day"], target_table.iloc[i]["time"]
+            region, year, mounth, day, time = target_table.iloc[i]["region"], target_table.iloc[i]["year"], target_table.iloc[i]["mounth"], target_table.iloc[i]["day"], target_table.iloc[i]["hour"]
 
             if region in ['Псковская область', "Смоленская область", "Брянская область", "Курская область", "Белгородская область", "Воронежская область", "Ростовская область", "Краснодарский край", "Калининградская область"]:
                 continue
@@ -1669,7 +1759,7 @@ class GettingGeoSpaceValue:
 
 
             while j >= 0:
-                cur_region, cur_year, cur_mounth, cur_day, cur_time = target_table.iloc[j]["region"], target_table.iloc[j]["year"], target_table.iloc[j]["mounth"], target_table.iloc[j]["day"], target_table.iloc[j]["time"]
+                cur_region, cur_year, cur_mounth, cur_day, cur_time = target_table.iloc[j]["region"], target_table.iloc[j]["year"], target_table.iloc[j]["mounth"], target_table.iloc[j]["day"], target_table.iloc[j]["hour"]
 
                 point_time1 = datetime(int(year), int(mounth), int(day), hour=int(time))
                 point_time2 = datetime(int(cur_year), int(cur_mounth), int(cur_day), hour=int(cur_time))        
@@ -1714,8 +1804,10 @@ class GettingGeoSpaceValue:
         risk_counter.get((r, dt), 0)
         for r, dt in zip(fillin_table['region'], fillin_table['_dt'])
         ]
-        fillin_table = fillin_table.drop(columns=['_dt'])     
-
+        fillin_table = fillin_table.drop(
+            columns=['_dt', 'year', 'mounth', 'day']
+        )
+        fillin_table['hour'] = fillin_table['hour'].astype('int')
         return fillin_table 
 
     def output(self, target):
@@ -1725,5 +1817,12 @@ class GettingGeoSpaceValue:
 ###
 if __name__ == "__main__":
     data_set = GettingRealDataSet()
-    main_data = data_set.main()
-    # static_data = data_set.main_static()
+    ####
+    # OUTPUT = data_set.main()
+    # print(OUTPUT.sample(40))
+    # pd.set_option('display.max_columns', None)
+    # print(OUTPUT.info())
+    # print(OUTPUT.describe())
+    # OUTPUT.to_csv('AirPrediction\\stabledata\\!FINAL_FEATURES.csv', index=False)
+    ####
+    static_data = data_set.main_static()
