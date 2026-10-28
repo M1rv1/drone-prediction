@@ -37,10 +37,10 @@ class GettingRealDataSet:
     def main(self):
         OUTPUT = None
 
-        TARGET = self.clean_target('AirPrediction\\stabledata\\!TARGET_VALUE.csv')
+        TARGET = self.clean_target('AirPrediction\\backend\\!stabledata\\!TARGET_VALUE.csv')
         self.print_message("0/8 - TARGET")
 
-        table_of_weather_features = pd.read_csv("AirPrediction\\stabledata\\!WEATHER_FEATURES.csv", encoding="utf-8-sig")
+        table_of_weather_features = pd.read_csv("AirPrediction\\backend\\!stabledata\\!WEATHER_FEATURES.csv", encoding="utf-8-sig")
         self.print_message("1/8 - table_of_weather_features")
         
         LUNAR_FEATURES = GettingLunarIllumination()
@@ -86,14 +86,15 @@ class GettingRealDataSet:
         return OUTPUT
 
         
-    def main_static(self):  # Статическая инициализация (инициализация, которая требует доступа к API с жесткими ограничениями или к локальным нейронам, поэтому воспроизводимость на сервере затруднена)
-        # TARGET_VALUES = GettingTargetVariable()
-        # table_of_target_value = TARGET_VALUES.output() # Эта хрень без заглушки будет работать часа 4
-    
+    def main_static_weather(self):  # Статическая инициализация (инициализация, которая требует доступа к API с жесткими ограничениями или к локальным нейронам, поэтому воспроизводимость на сервере затруднена)
         WEATHER_FEATURES = GettingWeatherRate()
         table_of_weather_features = WEATHER_FEATURES.output()
-        table_of_weather_features.to_csv('AirPrediction\\stabledata\\!WEATHER_FEATURES.csv', index=False)
-        
+        table_of_weather_features.to_csv('AirPrediction\\backend\\!stabledata\\!WEATHER_FEATURES.csv', index=False)
+
+    def main_static_target(self):
+        TARGET_VALUES = GettingTargetVariable()
+        TARGET_VALUES.output() # Эта хрень без заглушки будет работать часа 4
+
     def normalize_keys(self, df):
             df = df.copy()
             df["region"] = df["region"].astype("string").str.strip()
@@ -137,7 +138,7 @@ class GettingTargetVariable:
                     api_key=os.getenv("OPENAI_API_KEY"),
                     base_url= os.getenv("OPENAI_BASE_URL")
         )
-        self.TARGET_VALUE_CSV = Path(__file__).resolve().parents[2] / "stabledata" / "!TARGET_VALUE.csv"
+        self.TARGET_VALUE_CSV = 'AirPrediction\\backend\\!stabledata\\!TARGET_VALUE.csv'
 
         self.promt = """
                 Ты — детерминированный парсер Telegram-сообщений для формирования целевой переменной ML-модели.
@@ -321,7 +322,7 @@ class GettingTargetVariable:
         return response.choices[0].message.content
         
     def get_data_from_tg(self, chunk_size = 10): # Вычленение данныз из скаченных логов паблика
-        with open("AirPrediction\\stabledata\\logs_tg.json", encoding="utf-8-sig") as f: 
+        with open("AirPrediction\\backend\\!stabledata\\logs_tg.json", encoding="utf-8-sig") as f: 
             data = json.load(f)
 
         all_messages = []
@@ -423,7 +424,7 @@ class GettingTargetVariable:
 
 class GettingWeatherRate: # Здесь тоже будет использовать API - у нее будут очев ограничения, поэтому нужны танцы с бубном
     def __init__(self):
-        cache_session = requests_cache.CachedSession('AirPrediction\\stabledata\\weather_cache', expire_after=-1) # создается кэш таблица, чтобы не обращаться много раз, если уже обращался
+        cache_session = requests_cache.CachedSession('AirPrediction\\backend\\!stabledata\\weather_cache', expire_after=-1) # создается кэш таблица, чтобы не обращаться много раз, если уже обращался
         retry_session = retry(cache_session, retries=5, backoff_factor=0.2) # Устанавливает количество повторных попыток, если no response
         self.openmeteo = openmeteo_requests.Client(session=retry_session) # Как с openai мы создаем клиент, чтобы при помощи него уже получать данные
         self.regions = { # Каждый регион рф с тремя точками, чтобы более взвешенно было использовать вообще эти признкаи 
@@ -712,7 +713,7 @@ class GettingLunarIllumination:      #EGORRRRRRRR Далает
         self.moscow_tz = ZoneInfo("Europe/Moscow")
 
         # 
-        SKYFIELD_DIR = Path(r"AirPrediction\\stabledata")
+        SKYFIELD_DIR = Path(r"AirPrediction\\backend\\!stabledata")
         SKYFIELD_DIR.mkdir(parents=True, exist_ok=True)
         skyfield = Loader(str(SKYFIELD_DIR))
 
@@ -931,7 +932,7 @@ class GettingStrategicValue: # Тайя далает
             distances.append(d)
         return min(distances)
     def output(self):
-        r = pd.read_csv("AirPrediction\\stabledata\\refines_of_regions.csv", encoding="utf-8-sig")
+        r = pd.read_csv("AirPrediction\\backend\\!stabledata\\refines_of_regions.csv", encoding="utf-8-sig")
         g = r.groupby("region").agg(npz_count=("name", "count"),
                                     npz_capacity=("capacity_mt", "sum")).reset_index()
         regions = pd.DataFrame({"region": list(GettingWeatherRate().regions.keys())})
@@ -1179,7 +1180,7 @@ class GettingNeighborsValues:
         }
 
         self.from_region_to_neighbors = {}
-        for line in open("AirPrediction/stabledata/neighbouring_regions_ru.csv", encoding="utf-8-sig"):
+        for line in open("AirPrediction\\backend\\!stabledata\\neighbouring_regions_ru.csv", encoding="utf-8-sig"):
             if "Субъект РФ" in line:
                 continue
             l = line.strip().split(",")
@@ -1627,7 +1628,7 @@ class GettingGeoSpaceValue:
   
     def first_part(self):
         regions = ["Республика Адыгея", "Республика Башкортостан", "Республика Бурятия", "Республика Алтай", "Республика Дагестан", "Республика Ингушетия", "Кабардино-Балкарская Республика", "Республика Калмыкия", "Карачаево-Черкесская Республика", "Республика Карелия", "Республика Коми", "Республика Марий Эл", "Республика Мордовия", "Республика Саха (Якутия)", "Республика Северная Осетия – Алания", "Республика Татарстан", "Республика Тыва", "Удмуртская Республика", "Республика Хакасия", "Чеченская Республика", "Чувашская Республика", "Алтайский край", "Краснодарский край", "Красноярский край", "Приморский край", "Ставропольский край", "Хабаровский край", "Амурская область", "Архангельская область", "Астраханская область", "Белгородская область", "Брянская область", "Владимирская область", "Волгоградская область", "Вологодская область", "Воронежская область", "Ивановская область", "Иркутская область", "Калининградская область", "Калужская область", "Камчатский край", "Кемеровская область", "Кировская область", "Костромская область", "Курганская область", "Курская область", "Ленинградская область", "Липецкая область", "Магаданская область", "Московская область", "Мурманская область", "Нижегородская область", "Новгородская область", "Новосибирская область", "Омская область", "Оренбургская область", "Орловская область", "Пензенская область", "Пермский край", "Псковская область", "Ростовская область", "Рязанская область", "Самарская область", "Саратовская область", "Сахалинская область", "Свердловская область", "Смоленская область", "Тамбовская область", "Тверская область", "Томская область", "Тульская область", "Тюменская область", "Ульяновская область", "Челябинская область", "Забайкальский край", "Ярославская область", "Москва", "Санкт-Петербург", "Еврейская автономная область", "Ненецкий автономный округ", "Ханты-Мансийский автономный округ – Югра", "Чукотский автономный округ", "Ямало-Ненецкий автономный округ"]
-        f = open("AirPrediction\\stabledata\\terrain_binary_ru.csv", encoding="utf-8-sig")
+        f = open("AirPrediction\\backend\\!stabledata\\terrain_binary_ru.csv", encoding="utf-8-sig")
 
         region_nature_types = {}
         for l in f.readlines()[1:]:
@@ -1725,7 +1726,7 @@ class GettingGeoSpaceValue:
         risk_counter = defaultdict(int)
 
         from_region_to_neighbors = {}
-        for line in open("AirPrediction/stabledata/neighbouring_regions_ru.csv", encoding="utf-8-sig"):
+        for line in open("AirPrediction\\backend\\!stabledata\\neighbouring_regions_ru.csv", encoding="utf-8-sig"):
             if "Субъект РФ" in line:
                 continue
             l = line.strip().split(",")
@@ -1817,12 +1818,35 @@ class GettingGeoSpaceValue:
 ###
 if __name__ == "__main__":
     data_set = GettingRealDataSet()
-    ####
-    # OUTPUT = data_set.main()
-    # print(OUTPUT.sample(40))
-    # pd.set_option('display.max_columns', None)
-    # print(OUTPUT.info())
-    # print(OUTPUT.describe())
-    # OUTPUT.to_csv('AirPrediction\\stabledata\\!FINAL_FEATURES.csv', index=False)
-    ####
-    static_data = data_set.main_static()
+
+    print("1 - main компановка всех фичей")
+    print("2 - static получение погодных фичей")
+    print("3 - static получение целевой переменной")
+    print("")
+
+    input = int(input())
+
+    print("")
+
+    if input == 1:
+        OUTPUT = data_set.main()
+        print(OUTPUT.sample(40))
+        pd.set_option('display.max_columns', None)
+        print(OUTPUT.info())
+        print(OUTPUT.describe())
+        OUTPUT.to_csv('AirPrediction\\!DB\\!FINAL_FEATURES.csv', index=False)
+        print()
+        print("Все успешно")
+
+    elif input == 2:
+        data_set.main_static_weather()
+        print()
+        print("Все успешно")
+
+    elif input == 3:
+        data_set.main_static_target()
+        print()
+        print("Все успешно")
+
+    else:
+        print('Что-то не то нажал вась')
