@@ -850,11 +850,14 @@ class GettingTimeFeatures:  # Тайя делает
         d = pd.to_datetime(df["date"])
         df["is_weekend"] = (d.dt.dayofweek >= 5).astype(int)
             
-        ru = holidays.Russia(years=[2023, 2024, 2025, 2026])
-        ua = holidays.Ukraine(years=[2023, 2024, 2025, 2026])
+        years =  d.dt.year.unique().tolist()
+        ru = holidays.Russia(years=years)
+        ua = holidays.Ukraine(years=years)
             
         df["is_holiday_ru"] = d.dt.date.isin(ru).astype(int)
         df["is_holiday_ua"] = d.dt.date.isin(ua).astype(int)
+
+        
         return df
       
     def sun_features(self, lat, lon, day):
@@ -900,6 +903,17 @@ class GettingTimeFeatures:  # Тайя делает
     def output(self):
         skeleton = self.make_skeleton()
         skeleton = skeleton.drop(columns=["datetime_hour"])
+        skeleton["date"] = skeleton["date"].astype(str)
+        return self.add_sun(self.add_calendar(skeleton))
+
+    def next_hour_output(self, now=None):
+        if now is None:
+            now = pd.Timestamp.now(tz="Europe/Moscow").tz_localize(None)
+        next_hour = now.floor("h") + pd.Timedelta(hours=1)
+
+        self.start = next_hour
+        self.end = next_hour
+        skeleton = self.make_skeleton().drop(columns=["datetime_hour"])
         skeleton["date"] = skeleton["date"].astype(str)
         return self.add_sun(self.add_calendar(skeleton))
       
