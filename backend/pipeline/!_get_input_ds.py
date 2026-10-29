@@ -52,7 +52,7 @@ class GettingRealDataSet:
         table_of_strategic_features = STRATEGIC_FEATURES.output() 
         self.print_message("3/8 - table_of_strategic_features")
         OUTPUT = pd.merge(OUTPUT, table_of_strategic_features, on=['region', 'date', 'hour'], how='left')
-
+        
         TIME_FEATURES = GettingTimeFeatures()
         table_of_time_features = TIME_FEATURES.output()
         self.print_message("4/8 - table_of_time_features")
@@ -945,7 +945,7 @@ class GettingStrategicValue: # Тайя далает
             d = geodesic((lat, lon), (point[0], point[1])).km
             distances.append(d)
         return min(distances)
-    def output(self):
+    def region_table(self):
         r = pd.read_csv("AirPrediction\\backend\\!stabledata\\refines_of_regions.csv", encoding="utf-8-sig")
         g = r.groupby("region").agg(npz_count=("name", "count"),
                                     npz_capacity=("capacity_mt", "sum")).reset_index()
@@ -954,6 +954,10 @@ class GettingStrategicValue: # Тайя далает
         res = res.fillna(0)
         res = self.add_distance(res)
 
+        return res
+
+    def output(self):
+        res = self.region_table()
         time_features = GettingTimeFeatures()
         time_features.start = "2023-08-30 00:00:00"
         time_features.end = "2026-10-14 00:00:00"
