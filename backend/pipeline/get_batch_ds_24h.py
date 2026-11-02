@@ -245,21 +245,21 @@ class TimeLunarFeatures:       #ЕГОРЧИК Помидоррчик делал
 
         # Определяем название фазы
         if phase_angle < 22.5 or phase_angle >= 337.5:
-            phase = "new_moon"
+            phase = "Новолуние"
         elif phase_angle < 67.5:
-            phase = "waxing_crescent"
+            phase = "Растущий серп"
         elif phase_angle < 112.5:
-            phase = "first_quarter"
+            phase = "Первая четверть"
         elif phase_angle < 157.5:
-            phase = "waxing_gibbous"
+            phase = "Растущая выпуклая Луна"
         elif phase_angle < 202.5:
-            phase = "full_moon"
+            phase = "Полнолуние"
         elif phase_angle < 247.5:
-            phase = "waning_gibbous"
+            phase = "Убывающая выпуклая Луна"
         elif phase_angle < 292.5:
-            phase = "last_quarter"
+            phase = "Последняя четверть"
         else:
-            phase = "waning_crescent"
+            phase = "Убывающий серп"
 
         return {
             "lunar_illumination": round(illumination, 2),
