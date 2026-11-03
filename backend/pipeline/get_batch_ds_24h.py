@@ -1,4 +1,5 @@
 import holidays
+import duckdb
 
 import pandas as pd
 import numpy as np 
@@ -68,6 +69,7 @@ class listener:
             hourly_tables,
             ignore_index=True
         )
+        
         return final_result        
 
 
@@ -278,7 +280,7 @@ class TimeLunarFeatures:       #ЕГОРЧИК Помидоррчик делал
 
         # Загружаем временную шкалу и эфемериды
         self.ts = load.timescale()
-        self.eph = load("de421.bsp")
+        self.eph = load("AirPrediction\\backend\\!stabledata\\de421.bsp")
 
     def lunar_features(self, hour):
         # Если час без часового пояса, считаем его московским временем
@@ -346,9 +348,19 @@ class TimeLunarFeatures:       #ЕГОРЧИК Помидоррчик делал
         return df
 
 if __name__ == "__main__":
-    ans = listener().main()
-    print(ans)
-    
+    final_result = listener().main()
+    con = duckdb.connect(r"AirPrediction\!DB\DataBase.duckdb")
+
+    try:
+        con.register("batch_df", final_result)
+        con.execute("""
+            INSERT INTO batch_24h BY NAME
+            SELECT * FROM batch_df
+        """)
+        print(f"Добавлено строк: {len(final_result)}")
+    finally:
+        con.unregister("batch_df")
+        con.close()
   
 
  

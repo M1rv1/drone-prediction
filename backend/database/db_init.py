@@ -12,7 +12,7 @@ class DataBase:
         try:
             self.con.execute("""
                 CREATE OR REPLACE TABLE batch_24h AS
-                SELECT * EXCLUDE (is_target)
+                SELECT * EXCLUDE (is_started)
                 FROM batch_df
                 LIMIT 0
             """)
@@ -32,4 +32,5 @@ class DataBase:
 if __name__ == "__main__":
     DataBase().get_batch_db_24h()
     DataBase().get_actual_db()
+    DataBase().con.close()
     print("все окей")

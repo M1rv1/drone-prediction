@@ -1,3 +1,16 @@
 .env
+# Большие генерируемые данные и локальная база
+\!DB/!FINAL_FEATURES.csv
+\!DB/*.duckdb
+backend/!stabledata/!WEATHER_FEATURES.csv
 backend/!stabledata/weather_cache.sqlite
-\!DB/\!FINAL_FEATURES.csv
+
+# Логи и результаты обучения
+backend/!stabledata/logs_tg.json
+backend/model/catboost_info/
+
+# Файлы среды и редакторов
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.DS_Store
