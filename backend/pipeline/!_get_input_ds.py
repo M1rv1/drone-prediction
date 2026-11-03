@@ -52,7 +52,7 @@ class GettingRealDataSet:
         table_of_strategic_features = STRATEGIC_FEATURES.output() 
         self.print_message("3/8 - table_of_strategic_features")
         OUTPUT = pd.merge(OUTPUT, table_of_strategic_features, on=['region', 'date', 'hour'], how='left')
-
+        
         TIME_FEATURES = GettingTimeFeatures()
         table_of_time_features = TIME_FEATURES.output()
         self.print_message("4/8 - table_of_time_features")
@@ -850,11 +850,14 @@ class GettingTimeFeatures:  # Тайя делает
         d = pd.to_datetime(df["date"])
         df["is_weekend"] = (d.dt.dayofweek >= 5).astype(int)
             
-        ru = holidays.Russia(years=[2023, 2024, 2025, 2026])
-        ua = holidays.Ukraine(years=[2023, 2024, 2025, 2026])
+        years =  d.dt.year.unique().tolist()
+        ru = holidays.Russia(years=years)
+        ua = holidays.Ukraine(years=years)
             
         df["is_holiday_ru"] = d.dt.date.isin(ru).astype(int)
         df["is_holiday_ua"] = d.dt.date.isin(ua).astype(int)
+
+        
         return df
       
     def sun_features(self, lat, lon, day):
@@ -902,6 +905,17 @@ class GettingTimeFeatures:  # Тайя делает
         skeleton = skeleton.drop(columns=["datetime_hour"])
         skeleton["date"] = skeleton["date"].astype(str)
         return self.add_sun(self.add_calendar(skeleton))
+
+    def next_hour_output(self, now=None):
+        if now is None:
+            now = pd.Timestamp.now(tz="Europe/Moscow").tz_localize(None)
+        next_hour = now.floor("h") + pd.Timedelta(hours=1)
+
+        self.start = next_hour
+        self.end = next_hour
+        skeleton = self.make_skeleton().drop(columns=["datetime_hour"])
+        skeleton["date"] = skeleton["date"].astype(str)
+        return self.add_sun(self.add_calendar(skeleton))
       
 class GettingStrategicValue: # Тайя далает
     def __init__(self):
@@ -931,7 +945,7 @@ class GettingStrategicValue: # Тайя далает
             d = geodesic((lat, lon), (point[0], point[1])).km
             distances.append(d)
         return min(distances)
-    def output(self):
+    def region_table(self):
         r = pd.read_csv("AirPrediction\\backend\\!stabledata\\refines_of_regions.csv", encoding="utf-8-sig")
         g = r.groupby("region").agg(npz_count=("name", "count"),
                                     npz_capacity=("capacity_mt", "sum")).reset_index()
@@ -940,6 +954,10 @@ class GettingStrategicValue: # Тайя далает
         res = res.fillna(0)
         res = self.add_distance(res)
 
+        return res
+
+    def output(self):
+        res = self.region_table()
         time_features = GettingTimeFeatures()
         time_features.start = "2023-08-30 00:00:00"
         time_features.end = "2026-10-14 00:00:00"

@@ -290,6 +290,7 @@ class TimeLunarFeatures:       #ЕГОРЧИК Помидоррчик делал
     
 
 if __name__ == "__main__":
+    l = listener()
 
     # Создаём объекты классов
     strategic = TimeStrategicFeatures()
@@ -342,6 +343,7 @@ if __name__ == "__main__":
         hourly_tables,
         ignore_index=True
     )
+  
 
  
 
