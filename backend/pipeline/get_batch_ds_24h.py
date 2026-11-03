@@ -4,6 +4,12 @@ import holidays
 from astral import Observer
 from astral.sun import sun
 from geopy.distance import geodesic
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+import math
+from skyfield.api import load
+from skyfield import almanac
+
 class listener:
     def __init__(self):
         pass
@@ -203,7 +209,142 @@ class TimeStrategicFeatures:  # Тая ляля делала
         df = self.add_sun(df)
         df = pd.merge(df, self.region_table(), on="region", how="left")
         return df
+
+class TimeLunarFeatures:       #ЕГОРЧИК Помидоррчик делал
+    def __init__(self, regions):
+        self.regions = regions
+
+        # Московский часовой пояс
+        self.timezone = ZoneInfo("Europe/Moscow")
+
+        # Загружаем временную шкалу и эфемериды
+        self.ts = load.timescale()
+        self.eph = load("de421.bsp")
+
+    def lunar_features(self, hour):
+        # Если час без часового пояса, считаем его московским временем
+        if hour.tzinfo is None:
+            hour = hour.replace(tzinfo=self.timezone)
+        else:
+            hour = hour.astimezone(self.timezone)
+
+        # Переводим дату в формат Skyfield
+        t = self.ts.from_datetime(hour)
+
+        # Получаем угол фазы Луны
+        phase_angle = almanac.moon_phase(self.eph, t).degrees
+
+        # Рассчитываем точную освещённую долю Луны
+        illumination = (
+            almanac.fraction_illuminated(
+                self.eph,
+                "moon",
+                t
+            ) * 100
+        )
+
+        # Определяем название фазы
+        if phase_angle < 22.5 or phase_angle >= 337.5:
+            phase = "Новолуние"
+        elif phase_angle < 67.5:
+            phase = "Растущий серп"
+        elif phase_angle < 112.5:
+            phase = "Первая четверть"
+        elif phase_angle < 157.5:
+            phase = "Растущая выпуклая Луна"
+        elif phase_angle < 202.5:
+            phase = "Полнолуние"
+        elif phase_angle < 247.5:
+            phase = "Убывающая выпуклая Луна"
+        elif phase_angle < 292.5:
+            phase = "Последняя четверть"
+        else:
+            phase = "Убывающий серп"
+
+        return {
+            "lunar_illumination": round(illumination, 2),
+            "lunar_phase_angle": round(phase_angle, 2),
+            "lunar_phase": phase
+        }
+
+    def hour_output(self, hour):
+        # Получаем лунные признаки для указанного часа
+        lunar_data = self.lunar_features(hour)
+
+        # Создаём таблицу со всеми регионами
+        df = pd.DataFrame({
+            "region": list(self.regions)
+        })
+
+        # Добавляем дату и час
+        df["date"] = hour.strftime("%Y-%m-%d")
+        df["hour"] = hour.hour
+
+        # Добавляем рассчитанные лунные признаки
+        for column, value in lunar_data.items():
+            df[column] = value
+
+        return df
+
+    
+    
+
 if __name__ == "__main__":
     l = listener()
+
+    # Создаём объекты классов
+    strategic = TimeStrategicFeatures()
+
+    lunar = TimeLunarFeatures(
+        regions=list(strategic.regions.keys())
+    )
+
+    # Определяем следующий полный час
+    start_hour = (
+        datetime.now(ZoneInfo("Europe/Moscow"))
+        .replace(minute=0, second=0, microsecond=0)
+        + timedelta(hours=1)
+    )
+
+    # Список для хранения таблиц каждого часа
+    hourly_tables = []
+
+    # Рассчитываем признаки на 24 часа вперёд
+    for i in range(24):
+
+        # Определяем текущий час расчёта
+        future_hour = start_hour + timedelta(hours=i)
+
+        # Получаем стратегические признаки
+        strategic_df = strategic.hour_output(future_hour)
+
+        # Получаем лунные признаки
+        lunar_df = lunar.hour_output(future_hour)
+
+        # Объединяем две таблицы
+        result = pd.merge(
+            strategic_df,
+            lunar_df,
+            on=["region", "date", "hour"],
+            how="left",
+            validate="one_to_one"
+        )
+
+        # Добавляем результат текущего часа в общий список
+        hourly_tables.append(result)
+
+        print(
+            f"Рассчитаны признаки на "
+            f"{future_hour.strftime('%Y-%m-%d %H:%M')}"
+        )
+
+    # Объединяем все 24 таблицы в одну
+    final_result = pd.concat(
+        hourly_tables,
+        ignore_index=True
+    )
+  
+
+ 
 
 
