@@ -299,16 +299,18 @@ if __name__ == "__main__":
         regions=list(strategic.regions.keys())
     )
 
-    # Выбираем следующий полный час
-    future_hour = (
+    
+    # Выбираем прошедший полный час (он уже полностью известен)
+    past_hour = (
         datetime.now(ZoneInfo("Europe/Moscow"))
         .replace(minute=0, second=0, microsecond=0)
-        + timedelta(hours=1)
+        - timedelta(hours=1)
     )
+    
 
     # Получаем таблицы
-    strategic_df = strategic.hour_output(future_hour)
-    lunar_df = lunar.hour_output(future_hour)
+    strategic_df = strategic.hour_output(past_hour)
+    lunar_df = lunar.hour_output(past_hour)
 
     # Объединяем таблицы
     result = pd.merge(
@@ -318,6 +320,3 @@ if __name__ == "__main__":
         how="left",
         validate="one_to_one"
     )
-
-
-
