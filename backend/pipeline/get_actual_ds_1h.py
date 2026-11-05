@@ -210,6 +210,19 @@ class TimeStrategicFeatures:  # Тая ляля делала
         df = self.add_sun(df)
         df = pd.merge(df, self.region_table(), on="region", how="left")
         return df
+    def range_output(self, start, end):
+        hours = pd.date_range(start, end, freq="h")
+        df = pd.DataFrame(index=pd.MultiIndex.from_product(
+                [list(self.regions.keys()), hours], names=["region", "dt"])).reset_index()
+        df["date"] = df["dt"].dt.strftime("%Y-%m-%d")
+        df["hour"] = df["dt"].dt.hour
+        df = df.drop(columns=["dt"])
+
+        df = self.add_cyclic(df)
+        df = self.add_calendar(df)
+        df = self.add_sun(df)
+        df = pd.merge(df, self.region_table(), on="region", how="left")
+        return df
 
 class TimeLunarFeatures:       #ЕГОРЧИК Помидоррчик делал
     def __init__(self, regions):
@@ -320,5 +333,10 @@ if __name__ == "__main__":
         how="left",
         validate="one_to_one"
     )
-    
+    start = pd.Timestamp("2026-10-14 01:00")
+    end = pd.Timestamp.now(tz="Europe/Moscow").tz_localize(None).floor("h") - pd.Timedelta(hours=1)
+    backfill = strategic.range_output(start, end)
+    print(backfill.shape)
+    print(backfill[["region", "date", "hour"]].head(2))
+    print(backfill[["region", "date", "hour"]].tail(2))
 
