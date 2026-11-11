@@ -8,20 +8,49 @@ from astral import Observer
 from astral.sun import sun
 from geopy.distance import geodesic
 from datetime import datetime, timedelta
+from pathlib import Path
 from zoneinfo import ZoneInfo
-from skyfield.api import load
+from skyfield.api import load, load_file
 from skyfield import almanac
 from openai import OpenAI
 from dotenv import load_dotenv
 from telethon import TelegramClient
 
+STABLE_DATA_DIR = Path(__file__).resolve().parents[1] / "!stabledata"
 
-class listener:
+
+class Getting1hDataSet:
     def __init__(self):
-        pass
+        self.past_hour = (
+            datetime.now(ZoneInfo("Europe/Moscow"))
+            .replace(minute=0, second=0, microsecond=0)
+            - timedelta(hours=1)
+        )
         
-    def function(self):
-        print(123)
+    def main(self):
+        OUTPUT = None
+
+        TARGET = GettingTargetVariable()
+        table_of_lunar_target = TARGET.output(self.past_hour)
+        self.print_message("0/8 - TARGET")
+        
+        STRATEGIC_FEATURES = TimeStrategicFeatures()
+        table_of_strategic_features = STRATEGIC_FEATURES.hour_output(self.past_hour)
+        self.print_message("1/8 - table_of_strategic_features")
+
+        LUNAR_FEATURES = TimeLunarFeatures(regions=list(STRATEGIC_FEATURES.regions.keys()))
+        table_of_lunar_features = LUNAR_FEATURES.hour_output(self.past_hour)
+        self.print_message("2/8 - table_of_lunar_features")
+
+        OUTPUT = pd.merge(table_of_lunar_features, table_of_strategic_features, on=['region', 'date', 'hour'], how='left')
+    
+        return OUTPUT
+    
+    def print_message(self, message):
+        print("="*45)
+        print(message)
+        print("="*45)
+        print()
 
 
 class TimeStrategicFeatures:  # Тая ляля делала
@@ -197,7 +226,10 @@ class TimeStrategicFeatures:  # Тая ляля делала
             df["dist_to_border_km"] = df["region"].map(dist)
             return df
     def region_table(self):
-            r = pd.read_csv("AirPrediction\\backend\\!stabledata\\refines_of_regions.csv", encoding="utf-8-sig")
+            r = pd.read_csv(
+                STABLE_DATA_DIR / "refines_of_regions.csv",
+                encoding="utf-8-sig",
+            )
             g = r.groupby("region").agg(npz_count=("name", "count"),
                                         npz_capacity=("capacity_mt", "sum")).reset_index()
             regions = pd.DataFrame({"region": list(self.regions.keys())})
@@ -239,7 +271,7 @@ class TimeLunarFeatures:       #ЕГОРЧИК Помидоррчик делал
 
         # Загружаем временную шкалу и эфемериды
         self.ts = load.timescale()
-        self.eph = load("de421.bsp")
+        self.eph = load_file(str(STABLE_DATA_DIR / "de421.bsp"))
 
     def lunar_features(self, hour):
         # Если час без часового пояса, считаем его московским временем
@@ -500,13 +532,14 @@ class GettingTargetVariable:
                 Перед ответом проверь, что каждая метка подтверждена самим сообщением, направление и неоднозначный маршрут не выданы за событие в регионе назначения, сводки обработаны по всем прямо названным регионам, повторы удалены, а время взято из публикации.
             """
         
-    def get_singular_answer(self, chunk): # Получение ответа для единичного чанка данных, полученных из тг паблика
+    def get_singular_answer(self, chunk: list[str]): # Получение ответа для единичного чанка данных, полученных из тг паблика
+        chunk_text = "\n----------\n".join(chunk) + "\n----------\n"
         
         response = self.client.chat.completions.create(
             model="gpt-6.1-sol",
             messages = [
                 {"role": "system", "content": self.promt},
-                {"role": "user", "content": chunk},
+                {"role": "user", "content": chunk_text},
                 ],
             
         )
@@ -530,15 +563,19 @@ class GettingTargetVariable:
 
         return response.choices[0].message.content
         
-    def get_chunks(self):
+    def get_chunks(self, p_hour):
     
-        now = datetime.now(ZoneInfo("Europe/Moscow"))
-        end = now - timedelta(hours=1)
+        now = p_hour + timedelta(hours=1)
+        end = p_hour 
         
         all_messages = []
         chunks = []
         
-        with TelegramClient('AirPrediction\\backend\\!stabledata\\session_tg', self.api_id_tg, self.api_hash_tg) as client:
+        with TelegramClient(
+            str(STABLE_DATA_DIR / "session_tg"),
+            self.api_id_tg,
+            self.api_hash_tg,
+        ) as client:
             # Получить сообщения за последний час
             for message in client.iter_messages('radarrussiia', offset_date=now):
                 message_time = message.date.astimezone(ZoneInfo("Europe/Moscow"))
@@ -572,12 +609,13 @@ class GettingTargetVariable:
                 cur_chunk = []
 
             cur_chunk.append(cur_message)
-        chunks.append(cur_chunk)
+        if cur_chunk:
+            chunks.append(cur_chunk)
 
         return chunks
 
-    def output(self): # Тут просто собирается воедино взаимодействие с локальной нейросетью и разбиение на чанки тг паблика
-        chunks = self.get_chunks()
+    def output(self, past_hour): # Тут просто собирается воедино взаимодействие с локальной нейросетью и разбиение на чанки тг паблика
+        chunks = self.get_chunks(past_hour)
         dict_for_table_out = { # Это итоговый DataFrame, который мы хотим в итоге в .csv формат перевести
             "region":[],
             "date":[],
@@ -616,74 +654,6 @@ class GettingTargetVariable:
          
     
 if __name__ == "__main__":
-
-    # Создаём объект стратегических признаков
-    strategic = TimeStrategicFeatures()
-
-    # Создаём объект лунных признаков
-    lunar = TimeLunarFeatures(
-        regions=list(strategic.regions.keys())
-    )
-
-    
-    # Выбираем прошедший полный час (он уже полностью известен)
-    past_hour = (
-        datetime.now(ZoneInfo("Europe/Moscow"))
-        .replace(minute=0, second=0, microsecond=0)
-        - timedelta(hours=1)
-    )
-    
-
-    # Получаем таблицы
-    strategic_df = strategic.hour_output(past_hour)
-    lunar_df = lunar.hour_output(past_hour)
-
-    # Объединяем таблицы
-    result = pd.merge(
-        strategic_df,
-        lunar_df,
-        on=["region", "date", "hour"],
-        how="left",
-        validate="one_to_one"
-    )
-#     start = pd.Timestamp("2026-10-14 01:00")
-#     end = pd.Timestamp.now(tz="Europe/Moscow").tz_localize(None).floor("h") - pd.Timedelta(hours=1)
-#     backfill = strategic.range_output(start, end)
-#     print(backfill.shape)
-#     print(backfill[["region", "date", "hour"]].head(2))
-#     print(backfill[["region", "date", "hour"]].tail(2))
-
-    # # Создаём объект стратегических признаков
-    # strategic = TimeStrategicFeatures()
-
-    # # Создаём объект лунных признаков
-    # lunar = TimeLunarFeatures(
-    #     regions=list(strategic.regions.keys())
-    # )
-
-    # # Выбираем следующий полный час
-    # future_hour = (
-    #     datetime.now(ZoneInfo("Europe/Moscow"))
-    #     .replace(minute=0, second=0, microsecond=0)
-    #     + timedelta(hours=1)
-    # )
-
-    # # Получаем таблицы
-    # strategic_df = strategic.hour_output(future_hour)
-    # lunar_df = lunar.hour_output(future_hour)
-
-    # # Объединяем таблицы
-    # result = pd.merge(
-    #     strategic_df,
-    #     lunar_df,
-    #     on=["region", "date", "hour"],
-    #     how="left",
-    #     validate="one_to_one"
-    # )
-#     TG = GettingTargetVariable()
-#     table = TG.output()
-
-
-
-
-
+    data_set_1h = Getting1hDataSet()
+    OUTPUT = data_set_1h.main()
+    print(OUTPUT)
