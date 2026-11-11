@@ -1,11 +1,17 @@
-from catboost import CatBoostClassifier, Pool
+import duckdb
+from pathlib import Path
+
 import pandas as pd
+
+from catboost import CatBoostClassifier, Pool
+
+BASE_DIR = Path(__file__).resolve().parents[2]
 
 HORIZON_HOURS = 20
 TARGET = f"will_start_next_{HORIZON_HOURS}h"
 MIN_VALIDATION_PRECISION = 0.655
 TRAIN_START = pd.Timestamp("2025-07-01")
-MODEL_PATH = f"AirPrediction\\backend\\model\\air_prediction_{TARGET}.cbm"
+MODEL_PATH = BASE_DIR / "backend" / "model" / f"air_prediction_{TARGET}.cbm"
 EXCLUDED_REGIONS = {
     "Белгородская область",
     "Краснодарский край",
@@ -15,7 +21,14 @@ EXCLUDED_REGIONS = {
 
 class BaseModel:
     def __init__ (self):
-        self.X_and_Y = pd.read_csv("AirPrediction\\!DB\\!FINAL_FEATURES.csv", encoding="utf-8-sig")
+        db_path = BASE_DIR / "!DB" / "DataBase.duckdb"
+        con = duckdb.connect(str(db_path), read_only=True)
+        
+        try:
+            self.X_and_Y = con.execute("SELECT * FROM actual").df()
+        finally:
+            con.close()
+
         self.X_and_Y = self.X_and_Y[
             ~self.X_and_Y["region"].isin(EXCLUDED_REGIONS)
         ].copy()  #$##############
@@ -86,11 +99,11 @@ class BaseModel:
             verbose=100,
             task_type="GPU",
             devices="0",
-            train_dir="AirPrediction\\backend\\model\\catboost_info",
+            train_dir=str(BASE_DIR / "backend" / "model" / "catboost_info"),
         )
         model.fit(train_pool, eval_set=val_pool)
 
-        model.save_model(MODEL_PATH)
+        model.save_model(str(MODEL_PATH))
         print(f"Модель сохранена: {MODEL_PATH}")
 
         validation_predictions = pd.DataFrame({
@@ -167,12 +180,7 @@ class BaseModel:
             else None
         )
         predicted_positive_weight = w_test[predicted_positive].sum()
-        weighted_precision = (
-            (w_test[predicted_positive] * y_test[predicted_positive]).sum()
-            / predicted_positive_weight
-            if predicted_positive_weight
-            else None
-        )
+
         baseline_prauc = (y_test * w_test).sum() / w_test.sum()
         delta = test_prauc - baseline_prauc
         ratio = test_prauc / baseline_prauc if baseline_prauc else float("inf")
