@@ -12,7 +12,7 @@ class DataBase:
         try:
             self.con.execute("""
                 CREATE OR REPLACE TABLE batch_24h AS
-                SELECT * EXCLUDE (is_started)
+                SELECT * EXCLUDE (will_start_next_20h)
                 FROM batch_df
                 LIMIT 0
             """)

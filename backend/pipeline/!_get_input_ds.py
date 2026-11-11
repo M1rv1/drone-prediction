@@ -23,6 +23,7 @@ from geopy.distance import geodesic
 from collections import defaultdict
 from pyproj import Geod
 
+HORISON = 20
 
 class GettingRealDataSet:
     def __init__(self):
@@ -53,6 +54,17 @@ class GettingRealDataSet:
         OUTPUT = pd.merge(table_of_lunar_features, table_of_strategic_features, on=['region', 'date', 'hour'], how='left')
 
         table_of_weather_features = pd.read_csv("AirPrediction\\backend\\!stabledata\\!WEATHER_FEATURES.csv", encoding="utf-8-sig")
+
+        ###
+        weather_dt = (
+            pd.to_datetime(table_of_weather_features["date"])
+            + pd.to_timedelta(table_of_weather_features["hour"], unit="h")
+            + pd.Timedelta(hours=3)
+        )
+        table_of_weather_features["date"] = weather_dt.dt.strftime("%Y-%m-%d")
+        table_of_weather_features["hour"] = weather_dt.dt.hour
+        ### Костыль из-за ошибки 
+
         self.print_message("3/8 - table_of_weather_features")
         OUTPUT = pd.merge(OUTPUT, table_of_weather_features, on=['region', 'date', 'hour'], how='left')
         
@@ -80,11 +92,13 @@ class GettingRealDataSet:
         OUTPUT = merged.drop(columns="_merge")
 
         GEO_SPACE_FEATURES = GettingGeoSpaceValue()
-        distance_corridor = 400.0
-        width_corridor = 250.0
+        distance_corridor = 650.0
+        width_corridor = 700.0
         table_of_geo_space_features = GEO_SPACE_FEATURES.output(TARGET, distance_corridor, width_corridor)
         self.print_message("8/8 - table_of_global_atack_features")
         OUTPUT = pd.merge(OUTPUT, table_of_geo_space_features, on=['region', 'date', 'hour'], how='left')
+
+        OUTPUT = OUTPUT.drop(columns=["alert"])
 
         OUTPUT = self.add_exp_time_weight(OUTPUT)
         OUTPUT = self.add_cyclic(OUTPUT)
@@ -99,10 +113,10 @@ class GettingRealDataSet:
             print("="*45)
             print()
 
-    def add_is_started(self, events_df, gap_hours=2):
+    def identify_attack_starts(self, events_df, gap_hours=2):
         """
         events_df: (region, dt)
-        is_started = 1, если от предыдущего события прошло больше gap_hours.
+        is_start_event = 1, если от предыдущего события прошло больше gap_hours.
         """
         df = events_df.copy()
         df["dt"] = pd.to_datetime(df["dt"])
@@ -110,7 +124,7 @@ class GettingRealDataSet:
         df = df.sort_values(["region", "dt"])
         df["_prev_dt"] = df.groupby("region")["dt"].shift(1)
         df["_gap_h"] = (df["dt"] - df["_prev_dt"]).dt.total_seconds() / 3600
-        df["is_started"] = (
+        df["is_start_event"] = (
             (df["_gap_h"].isna()) | (df["_gap_h"] > gap_hours)
         ).astype(int)
         return df.drop(columns=["_prev_dt", "_gap_h"])
@@ -157,9 +171,17 @@ class GettingRealDataSet:
         return df
 
     def add_target_to_features(
-        self, table_of_features, target, gap_hours=2, lead_hours=0
+        self, table_of_features, target, gap_hours=3, horizon_hours=HORISON
     ):
+        if horizon_hours < 1:
+            raise ValueError("horizon_hours must be at least 1")
+        target_column = f"will_start_next_{horizon_hours}h"
+
         features = self.normalize_keys(table_of_features)
+        features["_label_dt"] = (
+            pd.to_datetime(features["date"])
+            + pd.to_timedelta(features["hour"], unit="h")
+        )
         target_keys = self.normalize_keys(
             target[["region", "date", "hour"]]
         ).drop_duplicates()
@@ -168,27 +190,31 @@ class GettingRealDataSet:
             dt=pd.to_datetime(target_keys["date"])
             + pd.to_timedelta(target_keys["hour"], unit="h")
         )
-        starts = self.add_is_started(
+        starts = self.identify_attack_starts(
             target_events[["region", "dt"]], gap_hours=gap_hours
         )
-        starts = starts.loc[starts["is_started"].eq(1), ["region", "dt"]]
+        starts = starts.loc[starts["is_start_event"].eq(1), ["region", "dt"]]
         label_rows = [
             starts.assign(dt=starts["dt"] - pd.Timedelta(hours=hours_before))
-            for hours_before in range(lead_hours + 1)
+            for hours_before in range(1, horizon_hours + 1)
         ]
         start_labels = pd.concat(label_rows, ignore_index=True).drop_duplicates()
-        start_labels["is_started"] = 1
+        start_labels[target_column] = 1
         start_labels["date"] = start_labels["dt"].dt.strftime("%Y-%m-%d")
         start_labels["hour"] = start_labels["dt"].dt.hour.astype("int64")
 
         features = features.merge(
-            start_labels[["region", "date", "hour", "is_started"]],
+            start_labels[["region", "date", "hour", target_column]],
             on=["region", "date", "hour"],
             how="left",
             validate="one_to_one",
         )
-        features["is_started"] = features["is_started"].fillna(0).astype("int8")
-        return features
+        features[target_column] = features[target_column].fillna(0)
+        label_cutoff = features["_label_dt"].max() - pd.Timedelta(hours=horizon_hours)
+        features.loc[
+            features["_label_dt"] > label_cutoff, target_column
+        ] = np.nan
+        return features.drop(columns="_label_dt")
 
 
 # Все это прогоняется на наших компах, поэтому все результаты находяться в папаке stabledata
@@ -217,12 +243,13 @@ class GettingTargetVariable:
                    - сбитие, перехват, уничтожение БПЛА;
                    - работу ПВО, прямо связанную с БПЛА;
                    - прямое предупреждение об опасности FPV-дронов в конкретном регионе.
-                   - предупреждение о перелете из одного региона в другой - учитывать только первый регион
+                   - предупреждение о перелете из одного региона в другой - учитывать только первый регион откуда и летит дрон
                 3. Не учитывай обычные обстрелы, артиллерию, взрывы, прилет ракет, стрельбу, общие прогнозы и предупреждения без подтверждённой связи с БПЛА.
                 4. Слова «возможно», «предположительно», «вероятно», «ожидается», «может появиться» и подобные не подтверждают событие сами по себе. Учитывай другие прямые подтверждения, если они есть в том же сообщении.
                 5. Отбой опасности сам по себе не является положительным событием, но не отменяет других подтверждённых событий в том же сообщении. Инструкции вроде «не выходить из укрытий до отбоя» учитывай, только если они явно относятся к действующей воздушной опасности в конкретном регионе.
                 6. Режим «ковёр», ограничения полётов, эвакуация и обнаружение обломков сами по себе не подтверждают опасность от БПЛА.
                 7. Игнорируй рекламные подписи, ссылки, хештеги, названия каналов и призывы подписаться.
+                8. ИГНОРИРУЙ ВСЕ СВОДКИ ПО СБИТИЯМ
 
                 ## 2. Определение региона
 
@@ -239,8 +266,7 @@ class GettingTargetVariable:
                 - «БПЛА в сторону Воронежской области» → Воронежскую область не добавлять.
                 - «Два БПЛА летят на Курск» → Курскую область не добавлять.
                 - «Возможно БПЛА в направлении Владимирской/Нижегородской области» → не добавлять ни один из этих регионов.
-
-                Фразы «со стороны X», «из X» и «от X» сами по себе не подтверждают событие в исходном регионе. Учитывай его, только если сообщение однозначно подтверждает фактическое присутствие, обнаружение или событие там.
+                Но если будут указывать откуда летит беспилотник, то нужно учитывать это, но учитывай его, только если сообщение однозначно подтверждает фактическое присутствие, обнаружение или событие там.
 
                 Если упомянуто несколько регионов, учитывай только те, в которых событие непосредственно подтверждено. Не распространяй метку на маршрут, соседние регионы или пункт назначения.
 
@@ -365,7 +391,7 @@ class GettingTargetVariable:
                 Вход: |2026-05-08 09:03:24| - Грозный. Республика Чечня. Меры безопасности. . ❗️Радар по всей России - @radarrussiia. . 🌐 Обход белых списков - @Internet_Boost_bot. 
 
                 Выход:
-                `Республика Чечня;2026-05-08;9`
+                `Чеченская республика;2026-05-08;9`
                 
                 **Пример 13 — предупреждение "со стороны"**
 
@@ -396,11 +422,18 @@ class GettingTargetVariable:
                 ],
             
         )
-
+ 
         usage = response.usage
         if usage is not None:
+            cached_input_tokens = (
+                usage.prompt_tokens_details.cached_tokens
+                if usage.prompt_tokens_details is not None
+                and usage.prompt_tokens_details.cached_tokens is not None
+                else 0
+            )
             print(
                 f"Токены — вход: {usage.prompt_tokens}, "
+                f"кэшированный вход: {cached_input_tokens}, "
                 f"выход: {usage.completion_tokens}, "
                 f"всего: {usage.total_tokens}"
             )
@@ -462,23 +495,21 @@ class GettingTargetVariable:
             "date":[],
             "time":[]
         }
-
+        # 4694 + 1940
         load_name = "GettingTargetVariable" # Все для вывода прогресса в консоль
-        all_steps = len(chunks)
+        all_steps = len(chunks[(4694 + 1939 + 2020):])
         cur_step = 1
-
-        for cur_chunck in chunks: # Просто каждый чанк закидваем локалку
-            print("ЧАНК!!!!:", len(cur_chunck))
-            print("ЧАНК + ПРОМТ!!!!:", len(cur_chunck) + len(self.promt))
+        for cur_chunck in chunks[(4694 + 1939 + 2020):]: # Просто каждый чанк закидваем локалку
             ans = self.get_singular_answer(cur_chunck)
             # print(cur_chunck)
             # print(ans)
             if len(ans) <= 4: # Если нет признаков, что очень вряд ли, то пропускаем чанк
+                print(ans)
+                print(cur_chunck)      
+                print(f"{load_name} -> {cur_step}/{all_steps}") # Вывод прогресса
                 cur_step += 1
                 continue
             ans = ans.split("\n") 
-            s = sum([len(st) for st in ans])
-            print("ОТВЕТ!!!!:", s)
             print(ans)
             chunk_rows = {"region": [], "date": [], "time": []}
             for cur_ans in ans:
@@ -1082,6 +1113,7 @@ class GettingStrategicValue: # Тайя далает
 class GettingHistoricalStats:  # Тайя делает
     def __init__(self):
         self.windows =  {
+            "3h":3,
             "6h": 6, 
             "12h": 12, 
             "1d": 24, 
@@ -1145,6 +1177,7 @@ class GettingGlobalAttackLags:     #егорчик-помидорчик дела
     def __init__(self):
         # Промежутки времени для первого признака
         self.windows = {
+            "3h":3,
             "6h": 6,
             "12h": 12,
             "1d": 24,
@@ -1300,6 +1333,7 @@ class GettingGlobalAttackLags:     #егорчик-помидорчик дела
 class GettingNeighborsValues:
     def __init__(self):
         self.windows = {
+            "3h":3,
             "6h": 6,
             "12h": 12,
             "1d": 24,
@@ -1822,141 +1856,161 @@ class GettingGeoSpaceValue:
         return t
     
     def vector_part(self, schea, target, d, w):
-        target_table = target.copy()
-        target_table[['year', 'mounth', 'day']] = target_table['date'].str.split('-', n = 2, expand=True)
-        target_table = target_table.drop(columns=['date'])
-        target_table['year'] = target_table['year'].astype(int)
-        target_table['mounth'] = target_table['mounth'].astype(int)
-        target_table['day'] = target_table['day'].astype(int)
-        target_table = target_table.sort_values(
-            by=['year', 'mounth', 'day', 'hour'],
+        """Build leakage-free vector risk from one vector per regional attack episode."""
+        target_table = self.clean_target(target[["region", "date", "hour"]].copy())
+        target_table["region"] = target_table["region"].astype("string").str.strip()
+        target_table["_dt"] = (
+            pd.to_datetime(target_table["date"])
+            + pd.to_timedelta(pd.to_numeric(target_table["hour"]), unit="h")
         )
-        target_table = self.clean_target(target_table)
-        target_table['_dt'] = (
-            pd.to_datetime(
-                target_table[['year', 'mounth', 'day']].rename(
-                    columns={'mounth': 'month'}
-                )
-            )
-            + pd.to_timedelta(target_table['hour'].astype(int), unit='h')
+        target_table = (
+            target_table[["region", "_dt"]]
+            .drop_duplicates(["region", "_dt"])
+            .sort_values(["_dt", "region"])
+            .reset_index(drop=True)
         )
+        target_table["_gap_h"] = (
+            target_table.groupby("region")["_dt"]
+            .diff()
+            .dt.total_seconds()
+            .div(3600)
+        )
+        attack_starts = (
+            target_table.loc[
+                target_table["_gap_h"].isna() | (target_table["_gap_h"] > 2),
+                ["region", "_dt"],
+            ]
+            .reset_index(drop=True)
+        )
+        attack_start_times = pd.DatetimeIndex(attack_starts["_dt"])
+        attack_start_seconds = attack_start_times.as_unit("s").asi8
 
-        fillin_table = schea
-        fillin_table[['year', 'mounth', 'day']] = fillin_table['date'].str.split('-', n = 2, expand=True)
-        fillin_table = fillin_table.drop(columns=['date'])
-        fillin_table['year'] = fillin_table['year'].astype(int)
-        fillin_table['mounth'] = fillin_table['mounth'].astype(int)
-        fillin_table['day'] = fillin_table['day'].astype(int)
-        fillin_table['date'] = pd.to_datetime(
-            fillin_table[['year', 'mounth', 'day']].rename(
-                columns={'mounth': 'month'}
-            )
-        ).dt.strftime('%Y-%m-%d')
-        fillin_table = fillin_table.sort_values(
-            by=['year', 'mounth', 'day', 'hour'],
-        )
-
-        fillin_table = fillin_table.reset_index(drop=True)
-        fillin_table['_dt'] = (
-            pd.to_datetime(fillin_table['date'])
-            + pd.to_timedelta(fillin_table['hour'].astype(int), unit='h')
+        fillin_table = schea.copy()
+        fillin_table["region"] = fillin_table["region"].astype("string").str.strip()
+        fillin_table["date"] = pd.to_datetime(fillin_table["date"]).dt.strftime("%Y-%m-%d")
+        fillin_table["hour"] = pd.to_numeric(fillin_table["hour"]).astype("int64")
+        fillin_table["_dt"] = (
+            pd.to_datetime(fillin_table["date"])
+            + pd.to_timedelta(fillin_table["hour"], unit="h")
         )
         risk_counter = defaultdict(int)
 
+        neighbor_table = pd.read_csv(
+            "AirPrediction\\backend\\!stabledata\\neighbouring_regions_ru.csv",
+            encoding="utf-8-sig",
+        )
         from_region_to_neighbors = {}
-        for line in open("AirPrediction\\backend\\!stabledata\\neighbouring_regions_ru.csv", encoding="utf-8-sig"):
-            if "Субъект РФ" in line:
-                continue
-            l = line.strip().split(",")
-            if l[1] != "-":
-                from_region_to_neighbors[l[0]] = l[1].split('; ')
+        for region, neighbors in neighbor_table.itertuples(index=False, name=None):
+            if pd.isna(neighbors) or neighbors.strip() == "-":
+                from_region_to_neighbors[region] = []
             else:
-                from_region_to_neighbors[l[0]] = l[1].split('; ')
+                from_region_to_neighbors[region] = [
+                    neighbor.strip() for neighbor in neighbors.split(";")
+                ]
 
         from_region_to_neighbors_distance = {}
-        for (region, neis) in from_region_to_neighbors.items():
-            if neis[0] == "-" or neis[0] == "":
+        for region, neighbors in from_region_to_neighbors.items():
+            if region not in self.centers_of_regions:
                 continue
-            l = []
-            for n in neis:
-                l.append(geodesic(self.centers_of_regions[region], self.centers_of_regions[n]).km)
-            from_region_to_neighbors_distance[region] = l
-
-        name = "GettingGeoSpaceValue"
-        
-
-        for i in range(len(target_table)):
-            print(name, "->", i, "/", len(target_table))
-            region, year, mounth, day, time = target_table.iloc[i]["region"], target_table.iloc[i]["year"], target_table.iloc[i]["mounth"], target_table.iloc[i]["day"], target_table.iloc[i]["hour"]
-            point_time1 = target_table.iloc[i]["_dt"]
-
-            prev_hour = point_time1 - timedelta(hours=1)
-            same_region_prev = target_table[
-                (target_table["region"] == region)
-                & (target_table["_dt"] == prev_hour)
+            distances = [
+                geodesic(
+                    self.centers_of_regions[region],
+                    self.centers_of_regions[neighbor],
+                ).km
+                for neighbor in neighbors
+                if neighbor in self.centers_of_regions
             ]
-            if not same_region_prev.empty:
-                continue  
-            
-            if region in ['Псковская область', "Смоленская область", "Брянская область", "Курская область", "Белгородская область", "Воронежская область", "Ростовская область", "Краснодарский край", "Калининградская область"]:
+            if distances:
+                from_region_to_neighbors_distance[region] = distances
+
+        excluded_regions = {
+            "Псковская область",
+            "Смоленская область",
+            "Брянская область",
+            "Курская область",
+            "Белгородская область",
+            "Воронежская область",
+            "Ростовская область",
+            "Краснодарский край",
+            "Калининградская область",
+        }
+
+        for i, attack in attack_starts.iterrows():
+            if i % 1000 == 0:
+                print(f"GettingGeoSpaceValue -> {i}/{len(attack_starts)} attack starts")
+
+            region = attack["region"]
+            attack_dt = attack["_dt"]
+            if region in excluded_regions or region not in from_region_to_neighbors_distance:
                 continue
 
-            j = i - 1
+            neighbor_distances = from_region_to_neighbors_distance[region]
+            max_time = max(neighbor_distances) * 1.6 / 150 + 1
+            min_time = min(neighbor_distances) / 200 - 1
+            neighbors = set(from_region_to_neighbors.get(region, ()))
+            attack_seconds = attack_dt.to_datetime64().astype("datetime64[s]").astype("int64")
 
-            max_time = max(from_region_to_neighbors_distance[region]) * 1.6 / 150 + 1 
-            min_time = min(from_region_to_neighbors_distance[region]) * 1 / 200 - 1 
-            list_of_neighbors = from_region_to_neighbors[region]
+            # Only earlier attack starts are observable at prediction time.
+            search_from = np.searchsorted(
+                attack_start_seconds,
+                attack_seconds - math.ceil(max_time * 3600),
+                side="left",
+            )
+            for source_index in range(i - 1, search_from - 1, -1):
+                source = attack_starts.iloc[source_index]
+                source_region = source["region"]
+                diff_seconds = attack_seconds - attack_start_seconds[source_index]
+                diff_hours = diff_seconds / 3600
 
-
-            while j >= 0:
-                cur_region, cur_year, cur_mounth, cur_day, cur_time = target_table.iloc[j]["region"], target_table.iloc[j]["year"], target_table.iloc[j]["mounth"], target_table.iloc[j]["day"], target_table.iloc[j]["hour"]
-
-                point_time2 = target_table.iloc[j]["_dt"]
-
-                diff = (point_time1 - point_time2).total_seconds() / 3600
-
-                if diff > max_time:
+                if diff_hours > max_time:
                     break
+                if diff_hours <= 0 or diff_hours < min_time:
+                    continue
+                if source_region not in neighbors or source_region not in self.centers_of_regions:
+                    continue
 
-                if cur_region in list_of_neighbors and diff >= min_time:
-                    point_space1 = self.centers_of_regions[region]
-                    point_space2 = self.centers_of_regions[cur_region]
+                point_target = self.centers_of_regions[region]
+                point_source = self.centers_of_regions[source_region]
+                if not self.is_outward(point_source, point_target):
+                    continue
 
-                    if self.is_outward(point_space2, point_space1):
-                        lat_t, lon_t = self.centers_of_regions[region]        # цель (origin)
-                        lat_s, lon_s = self.centers_of_regions[cur_region]    # источник (направление)
-                        ddx, ddy = self._local_xy_km(lat_s, lon_s, lat_t, lon_t)
-                        dist = math.hypot(ddx, ddy)
-                        if dist < 50:
-                            j -= 1
-                            continue
-                        
-                        theta = math.atan2(ddx, ddy)   # направление cur_region -> region
-                        corridor = {
-                            'lat0': lat_t, 'lon0': lon_t,
-                            'vx': math.sin(theta), 'vy': math.cos(theta),
-                            'W': w, #250
-                            'L_max': d, #400
-                        }
+                lat_target, lon_target = point_target
+                lat_source, lon_source = point_source
+                dx, dy = self._local_xy_km(
+                    lat_source, lon_source, lat_target, lon_target
+                )
+                if math.hypot(dx, dy) < 50:
+                    continue
 
-                        start_dt = point_time1         # событие-цель; риск начинается с него
-                        for r in self.coords_of_regions:
-                            if r == region:            # цель уже атакована — не считаем
-                                continue
-                            if self._region_in_corridor(corridor, r):
-                                for h in range(8):     # +1 на 8 часов вперёд
-                                    risk_counter[(r, start_dt + timedelta(hours=h))] += 1
+                theta = math.atan2(dx, dy)
+                corridor = {
+                    "lat0": lat_target,
+                    "lon0": lon_target,
+                    "vx": math.sin(theta),
+                    "vy": math.cos(theta),
+                    "W": w,
+                    "L_max": d,
+                }
 
-                j -= 1
+                for affected_region in self.coords_of_regions:
+                    if affected_region == region:
+                        continue
+                    if not self._region_in_corridor(corridor, affected_region):
+                        continue
 
-        fillin_table['under_vector'] = [
-        risk_counter.get((r, dt), 0)
-        for r, dt in zip(fillin_table['region'], fillin_table['_dt'])
+                    for hours_after in range(1, 9):
+                        risk_counter[
+                            (affected_region, attack_dt + timedelta(hours=hours_after))
+                        ] += 1
+
+                # At most one vector is created per regional attack episode.
+                break
+
+        fillin_table["under_vector"] = [
+            risk_counter.get((region, dt), 0)
+            for region, dt in zip(fillin_table["region"], fillin_table["_dt"])
         ]
-        fillin_table = fillin_table.drop(
-            columns=['_dt', 'year', 'mounth', 'day']
-        )
-        fillin_table['hour'] = fillin_table['hour'].astype('int')
+        fillin_table = fillin_table.drop(columns=["_dt"])
         return fillin_table 
 
     def output(self, target, d, w):
@@ -1987,7 +2041,7 @@ if __name__ == "__main__":
         print()
         print("Все успешно")
 
-        print(OUTPUT["is_started"].value_counts(dropna=False))
+        print(OUTPUT[f"will_start_next_{HORISON}h"].value_counts(dropna=False))
 
     elif input == 2:
         data_set.main_static_weather()
