@@ -1,8 +1,8 @@
+import holidays 
+import os
+
 import pandas as pd
 import numpy as np 
-import holidays 
-import math
-import os
 
 from astral import Observer
 from astral.sun import sun
@@ -652,6 +652,7 @@ if __name__ == "__main__":
 #     print(backfill.shape)
 #     print(backfill[["region", "date", "hour"]].head(2))
 #     print(backfill[["region", "date", "hour"]].tail(2))
+
     # # Создаём объект стратегических признаков
     # strategic = TimeStrategicFeatures()
 
