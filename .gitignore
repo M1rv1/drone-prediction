@@ -14,3 +14,6 @@ __pycache__/
 *.py[cod]
 .ipynb_checkpoints/
 .DS_Store
+
+#Файл сессии тг
+/backend/!stabledata/session_tg.session
