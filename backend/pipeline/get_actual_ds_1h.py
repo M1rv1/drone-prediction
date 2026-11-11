@@ -646,12 +646,12 @@ if __name__ == "__main__":
         how="left",
         validate="one_to_one"
     )
-    start = pd.Timestamp("2026-10-14 01:00")
-    end = pd.Timestamp.now(tz="Europe/Moscow").tz_localize(None).floor("h") - pd.Timedelta(hours=1)
-    backfill = strategic.range_output(start, end)
-    print(backfill.shape)
-    print(backfill[["region", "date", "hour"]].head(2))
-    print(backfill[["region", "date", "hour"]].tail(2))
+#     start = pd.Timestamp("2026-10-14 01:00")
+#     end = pd.Timestamp.now(tz="Europe/Moscow").tz_localize(None).floor("h") - pd.Timedelta(hours=1)
+#     backfill = strategic.range_output(start, end)
+#     print(backfill.shape)
+#     print(backfill[["region", "date", "hour"]].head(2))
+#     print(backfill[["region", "date", "hour"]].tail(2))
     # # Создаём объект стратегических признаков
     # strategic = TimeStrategicFeatures()
 
