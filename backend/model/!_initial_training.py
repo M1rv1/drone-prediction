@@ -11,7 +11,7 @@ HORIZON_HOURS = 20
 TARGET = f"will_start_next_{HORIZON_HOURS}h"
 MIN_VALIDATION_PRECISION = 0.655
 TRAIN_START = pd.Timestamp("2025-07-01")
-MODEL_PATH = BASE_DIR / "backend" / "model" / f"air_prediction_{TARGET}.cbm"
+MODEL_PATH = BASE_DIR / "backend" / "model" / f"!_air_prediction_{TARGET}.cbm"
 EXCLUDED_REGIONS = {
     "Белгородская область",
     "Краснодарский край",
