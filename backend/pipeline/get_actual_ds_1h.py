@@ -1,29 +1,80 @@
+import holidays 
+import os
+
 import pandas as pd
 import numpy as np 
-import holidays 
+import time
+import requests_cache
+import openmeteo_requests
+from retry_requests import retry
+
 from astral import Observer
 from astral.sun import sun
 from geopy.distance import geodesic
 from datetime import datetime, timedelta
-from zoneinfo import ZoneInfo
-import math
-from skyfield.api import load
-from skyfield import almanac
-import openmeteo_requests
-import requests_cache
-from retry_requests import retry
-import time
 from pathlib import Path
+from zoneinfo import ZoneInfo
+from skyfield.api import load, load_file
+from skyfield import almanac
+from openai import OpenAI
+from dotenv import load_dotenv
+from telethon import TelegramClient
+
+STABLE_DATA_DIR = Path(__file__).resolve().parents[1] / "!stabledata"
 
 
-
-
-class listener:
+class Getting1hDataSet:
     def __init__(self):
-        pass
+        self.past_hour = (
+            datetime.now(ZoneInfo("Europe/Moscow"))
+            .replace(minute=0, second=0, microsecond=0)
+            - timedelta(hours=1)
+        )
         
-    def function(self):
-        print(123)
+    def main(self):
+        OUTPUT = None
+
+        # TARGET = GettingTargetVariable()
+        # table_of_target = TARGET.output(self.past_hour)
+        # self.print_message("0/8 - TARGET")
+        
+        STRATEGIC_FEATURES = TimeStrategicFeatures()
+        table_of_strategic_features = STRATEGIC_FEATURES.hour_output(self.past_hour)
+        self.print_message("1/8 - table_of_strategic_features")
+
+        LUNAR_FEATURES = TimeLunarFeatures(regions=list(STRATEGIC_FEATURES.regions.keys()))
+        table_of_lunar_features = LUNAR_FEATURES.hour_output(self.past_hour)
+        self.print_message("2/8 - table_of_lunar_features")
+
+        WEATHER_FEATURES = WeatherFeatures(regions=STRATEGIC_FEATURES.regions)
+        table_of_weather_features = WEATHER_FEATURES.hour_output(self.past_hour)
+        self.print_message("3/8 - table_of_weather_features")
+
+        keys = ["region", "date", "hour"]
+        for name, frame in (
+            ("table_of_lunar_features", table_of_lunar_features),
+            ("table_of_strategic_features", table_of_strategic_features),
+            ("table_of_weather_features", table_of_weather_features),
+        ):
+            if frame.duplicated(keys).any():
+                raise ValueError(f"{name}: обнаружены дубликаты по ключам {keys}.")
+
+        OUTPUT = pd.merge(
+            table_of_lunar_features, table_of_strategic_features,
+            on=keys, how="left", validate="one_to_one",
+        )
+        OUTPUT = pd.merge(
+            OUTPUT, table_of_weather_features,
+            on=keys, how="left", validate="one_to_one",
+        )
+        
+        return OUTPUT
+    
+    def print_message(self, message):
+        print("="*45)
+        print(message)
+        print("="*45)
+        print()
 
 
 class TimeStrategicFeatures:  # Тая ляля делала
@@ -199,7 +250,10 @@ class TimeStrategicFeatures:  # Тая ляля делала
             df["dist_to_border_km"] = df["region"].map(dist)
             return df
     def region_table(self):
-            r = pd.read_csv("AirPrediction\\backend\\!stabledata\\refines_of_regions.csv", encoding="utf-8-sig")
+            r = pd.read_csv(
+                STABLE_DATA_DIR / "refines_of_regions.csv",
+                encoding="utf-8-sig",
+            )
             g = r.groupby("region").agg(npz_count=("name", "count"),
                                         npz_capacity=("capacity_mt", "sum")).reset_index()
             regions = pd.DataFrame({"region": list(self.regions.keys())})
@@ -218,6 +272,19 @@ class TimeStrategicFeatures:  # Тая ляля делала
         df = self.add_sun(df)
         df = pd.merge(df, self.region_table(), on="region", how="left")
         return df
+    def range_output(self, start, end):
+        hours = pd.date_range(start, end, freq="h")
+        df = pd.DataFrame(index=pd.MultiIndex.from_product(
+                [list(self.regions.keys()), hours], names=["region", "dt"])).reset_index()
+        df["date"] = df["dt"].dt.strftime("%Y-%m-%d")
+        df["hour"] = df["dt"].dt.hour
+        df = df.drop(columns=["dt"])
+
+        df = self.add_cyclic(df)
+        df = self.add_calendar(df)
+        df = self.add_sun(df)
+        df = pd.merge(df, self.region_table(), on="region", how="left")
+        return df
 
 class TimeLunarFeatures:       #ЕГОРЧИК Помидоррчик делал
     def __init__(self, regions):
@@ -228,7 +295,7 @@ class TimeLunarFeatures:       #ЕГОРЧИК Помидоррчик делал
 
         # Загружаем временную шкалу и эфемериды
         self.ts = load.timescale()
-        self.eph = load("de421.bsp")
+        self.eph = load_file(str(STABLE_DATA_DIR / "de421.bsp"))
 
     def lunar_features(self, hour):
         # Если час без часового пояса, считаем его московским временем
@@ -295,45 +362,31 @@ class TimeLunarFeatures:       #ЕГОРЧИК Помидоррчик делал
 
         return df
 
-# Спецификация колонок: (индекс переменной в ответе API, имя, тип обработки)
+# Спецификации переменных Open-Meteo; индексы соответствуют порядку в hourly_vars.
 _SURFACE_SPEC = [
-    (0, "temperature",            None),
-    (1, "humidity",               None),
-    (2, "pressure",               None),
-    (3, "cloud_cover",            None),
-    (4, "precipitation",          None),
-    (5, "rain",                   None),
-    (6, "snowfall",               None),
-    (7, "weather_code",           None),
-    (8, "wind_speed_10m",         None),
-    (9, "wind_dir_10m",           "trig"),
-    (10, "wind_speed_100m",       None),
-    (11, "wind_dir_100m",         "trig"),
+    (0, "temperature_2m", "plain"), (1, "relative_humidity_2m", "plain"),
+    (2, "surface_pressure", "plain"), (3, "cloud_cover", "plain"),
+    (4, "precipitation", "plain"), (5, "rain", "plain"),
+    (6, "snowfall", "plain"), (7, "weather_code", "plain"),
+    (8, "wind_speed_10m", "plain"), (9, "wind_direction_10m", "trig"),
+    (10, "wind_speed_100m", "plain"), (11, "wind_direction_100m", "trig"),
 ]
-
-# ВАЖНО: имена колонок должны СОВПАДАТЬ с тренировочным датасетом
-# (! _get_input_ds.py -> GettingWeatherRate.output):
-#   wind_direction_500m_{i}_cos/sin, geopotential_height_950hPa_{i}, ...
 _UPPER_SPEC = [
-    (0, "wind_speed_500m",            None),
-    (1, "wind_direction_500m",        "trig"),
-    (2, "geopotential_height_950hPa", None),
-    (3, "wind_speed_1000m",           None),
-    (4, "wind_direction_1000m",       "trig"),
-    (5, "geopotential_height_900hPa", None),
+    (0, "wind_speed_950hPa", "plain"), (1, "wind_direction_950hPa", "trig"),
+    (2, "geopotential_height_950hPa", "plain"), (3, "wind_speed_900hPa", "plain"),
+    (4, "wind_direction_900hPa", "trig"), (5, "geopotential_height_900hPa", "plain"),
 ]
 
-def _template_columns(spec, idx_range=(1, 2, 3)):
-    """Эталонный список колонок для одной группы признаков."""
-    cols = []
-    for _, name, transform in spec:
-        for idx in idx_range:
-            if transform == "trig":
-                cols += [f"{name}_{idx}_cos", f"{name}_{idx}_sin"]
-            else:
-                cols.append(f"{name}_{idx}")
-    return cols
 
+def _template_columns(spec):
+    columns = []
+    for _, name, transform in spec:
+        for point_idx in range(1, 4):
+            if transform == "trig":
+                columns.extend([f"{name}_{point_idx}_cos", f"{name}_{point_idx}_sin"])
+            else:
+                columns.append(f"{name}_{point_idx}")
+    return columns
 
 
 class WeatherFeatures:
@@ -873,56 +926,322 @@ class WeatherFeatures:
         return result.reset_index(drop=True)
 
 
-if __name__ == "__main__":
-    strategic = TimeStrategicFeatures()
-    lunar = TimeLunarFeatures(
-        regions=list(strategic.regions.keys())
-    )
-    weather = WeatherFeatures(
-        regions=strategic.regions
-    )
+class GettingTargetVariable: 
+    def __init__(self):
+        load_dotenv()
 
-    # Последний полностью завершившийся час по Москве.
-    past_hour = (
-        datetime.now(ZoneInfo("Europe/Moscow"))
-        .replace(minute=0, second=0, microsecond=0)
-        - timedelta(hours=1)
-    )
+        self.api_id_tg = os.getenv("API_ID_TG")
+        self.api_hash_tg = os.getenv("API_HASH_TG")
 
-    print("\n" + "=" * 75)
-    print("ЗАГРУЗКА ПРИЗНАКОВ")
-    print("=" * 75)
-    print(f"Целевой час: {past_hour:%Y-%m-%d %H}:00 МСК")
+        self.client = OpenAI(
+            api_key=os.getenv("OPENAI_API_KEY"),
+            base_url= os.getenv("OPENAI_BASE_URL")
+        )
 
-    strategic_df = strategic.hour_output(past_hour)
-    lunar_df = lunar.hour_output(past_hour)
-    weather_df = weather.hour_output(past_hour)
+        self.promt = """
+                Ты — детерминированный парсер Telegram-сообщений для формирования целевой переменной ML-модели.
 
-    # Проверяем уникальность ключей до объединения.
-    keys = ["region", "date", "hour"]
-    for name, frame in (
-        ("strategic_df", strategic_df),
-        ("lunar_df", lunar_df),
-        ("weather_df", weather_df),
-    ):
-        if frame.duplicated(keys).any():
-            raise ValueError(
-                f"{name}: найдены дубликаты по ключам {keys}."
+                **Задача:** извлечь подтверждённые события воздушной опасности от БПЛА и вывести субъект РФ, дату и час публикации.
+
+                ## 1. Правила классификации
+
+                1. Обрабатывай только сообщения между разделителями `----------` в текущем входе. Анализируй каждое сообщение независимо: не используй соседние сообщения, внешние знания или предположения для подтверждения события.
+                2. Считай положительными:
+                   - объявление действующей опасности БПЛА;
+                   - подтверждённое обнаружение, присутствие, пролёт или атаку БПЛА;
+                   - сбитие, перехват, уничтожение БПЛА;
+                   - работу ПВО, прямо связанную с БПЛА;
+                   - прямое предупреждение об опасности FPV-дронов в конкретном регионе.
+                   - предупреждение о перелете из одного региона в другой - учитывать только первый регион откуда и летит дрон
+                3. Не учитывай обычные обстрелы, артиллерию, взрывы, прилет ракет, стрельбу, общие прогнозы и предупреждения без подтверждённой связи с БПЛА.
+                4. Слова «возможно», «предположительно», «вероятно», «ожидается», «может появиться» и подобные не подтверждают событие сами по себе. Учитывай другие прямые подтверждения, если они есть в том же сообщении.
+                5. Отбой опасности сам по себе не является положительным событием, но не отменяет других подтверждённых событий в том же сообщении. Инструкции вроде «не выходить из укрытий до отбоя» учитывай, только если они явно относятся к действующей воздушной опасности в конкретном регионе.
+                6. Режим «ковёр», ограничения полётов, эвакуация и обнаружение обломков сами по себе не подтверждают опасность от БПЛА.
+                7. Игнорируй рекламные подписи, ссылки, хештеги, названия каналов и призывы подписаться.
+                8. ИГНОРИРУЙ ВСЕ СВОДКИ ПО СБИТИЯМ
+
+                ## 2. Определение региона
+
+                **Добавляй регион только тогда, когда сообщение подтверждает событие именно в нём.** Одного упоминания региона рядом со словом «БПЛА» недостаточно.
+
+                - «В Курской области обнаружены БПЛА» → Курская область.
+                - «БПЛА пролетел Старый Оскол в сторону Воронежской области» → Белгородская область.
+                - «Над Белгородом работает ПВО по БПЛА» → Белгородская область.
+                - «В Тульской области зафиксирован пролёт БПЛА» → Тульская область.
+                - «Мурманская область — опасность БПЛА» → Мурманская область.
+
+                **Не добавляй регион только по направлению движения (но добвляй от кого летит):**
+
+                - «БПЛА в сторону Воронежской области» → Воронежскую область не добавлять.
+                - «Два БПЛА летят на Курск» → Курскую область не добавлять.
+                - «Возможно БПЛА в направлении Владимирской/Нижегородской области» → не добавлять ни один из этих регионов.
+                Но если будут указывать откуда летит беспилотник, то нужно учитывать это, но учитывай его, только если сообщение однозначно подтверждает фактическое присутствие, обнаружение или событие там.
+
+                Если упомянуто несколько регионов, учитывай только те, в которых событие непосредственно подтверждено. Не распространяй метку на маршрут, соседние регионы или пункт назначения.
+
+                **Особые случаи:**
+                - «БПЛА от Малоярославца в сторону Обнинска» → Калужскую область добавляй, только если сообщение однозначно подтверждает местоположение или пролёт БПЛА в ней. Предлог «от» сам по себе недостаточен.
+                - «В направлении Владимирской и Нижегородской областей БПЛА от Листвянки, Рязанская область» → не добавляй Владимирскую и Нижегородскую области по направлению. Рязанскую добавляй, только если фактическое местоположение БПЛА у Листвянки подтверждено однозначно.
+                - «Фиксации между Тульской и Рязанской областями» → не добавляй обе области автоматически. Если определить конкретный субъект нельзя, не ставь метку ни одному из них.
+
+                ## 3. Сводки о событиях и пронозы
+
+                После массированных атак могут писать сводки по общему количеству сбитий, игнорируй их, так как это просто статистика, которая не отражает события в то время
+
+                Игнорируй части сообщений с прогнозом
+
+                ## 4. Дата, час и дедупликация
+
+                - Бери дату и час только из временной метки в начале сообщения, а не из текста о времени события. Например, `23:51:08` → час `23`.
+                - Каждое сообщение классифицируй независимо, затем объединяй результаты по субъекту РФ, дате и часу.
+                - Несколько подтверждений в одном регионе за один час дают одну строку.
+                - Подтверждение события в следующем часу создаёт отдельную метку. Не переноси её автоматически из предыдущего часа.
+                - Повторное сообщение учитывай, если оно само подтверждает действующую опасность или событие. Не создавай метку только из-за упоминания старого события. При этом сводка с прямо перечисленными подтверждёнными сбитиями или обнаружениями считается подтверждением и маркируется по часу публикации.
+
+                ## 5. География
+
+                Преобразуй однозначные названия населённых пунктов в субъект РФ: Брянск → Брянская область; Курск → Курская область; Белгород и Шебекино → Белгородская область; Псков → Псковская область; Липецк → Липецкая область; Воронеж → Воронежская область. Другие географические соответствия используй только при однозначной идентификации.
+
+                Выводи только субъекты из разрешённого списка. Крым и Севастополь исключены. Не выводи город вместо субъекта.
+
+                **Разрешённые субъекты РФ:**
+
+                Республика Адыгея, Республика Башкортостан, Республика Бурятия, Республика Алтай, Республика Дагестан, Республика Ингушетия, Кабардино-Балкарская Республика, Республика Калмыкия, Карачаево-Черкесская Республика, Республика Карелия, Республика Коми, Республика Марий Эл, Республика Мордовия, Республика Саха (Якутия), Республика Северная Осетия – Алания, Республика Татарстан, Республика Тыва, Удмуртская Республика, Республика Хакасия, Чеченская Республика, Чувашская Республика, Алтайский край, Краснодарский край, Красноярский край, Приморский край, Ставропольский край, Хабаровский край, Амурская область, Архангельская область, Астраханская область, Белгородская область, Брянская область, Владимирская область, Волгоградская область, Вологодская область, Воронежская область, Ивановская область, Иркутская область, Калининградская область, Калужская область, Камчатский край, Кемеровская область, Кировская область, Костромская область, Курганская область, Курская область, Ленинградская область, Липецкая область, Магаданская область, Московская область, Мурманская область, Нижегородская область, Новгородская область, Новосибирская область, Омская область, Оренбургская область, Орловская область, Пензенская область, Пермский край, Псковская область, Ростовская область, Рязанская область, Самарская область, Саратовская область, Сахалинская область, Свердловская область, Смоленская область, Тамбовская область, Тверская область, Томская область, Тульская область, Тюменская область, Ульяновская область, Челябинская область, Забайкальский край, Ярославская область, Москва, Санкт-Петербург, Еврейская автономная область, Ненецкий автономный округ, Ханты-Мансийский автономный округ – Югра, Чукотский автономный округ, Ямало-Ненецкий автономный округ.
+
+                ## 6. Контрольные примеры
+
+                Применяй следующие правила к сообщениям независимо друг от друга:
+
+                **Пример 1 — предположение и направление не подтверждают событие**
+
+                Вход: `|2025-05-21 16:17:27| - Возможно БПЛА в направлении Владимирской/Нижегородской области.`
+
+                Выход:
+                `NONE`
+
+                **Пример 2 — событие подтверждено в исходном регионе**
+
+                Вход: `|2025-05-21 16:17:27| - БПЛА обнаружен во Владимирской области, предположительно движется в сторону Нижегородской области.`
+
+                Выход:
+                `Владимирская область;2025-05-21;16`
+
+                **Пример 3 — несколько регионов, но подтверждение только одного**
+
+                Вход: `|2025-05-21 16:17:27| - Возможно БПЛА в направлении Владимирской области. В Нижегородской области объявлена опасность БПЛА.`
+
+                Выход:
+                `Нижегородская область;2025-05-21;16`
+
+                **Пример 4 — пролёт подтверждён только в одном регионе**
+
+                Вход: `|2025-05-21 14:04:51| - В Заокском районе Тульской области зафиксирован БПЛА в сторону Серпуховского района Московской области.`
+
+                Выход:
+                `Тульская область;2025-05-21;14`
+
+                **Пример 5 — отбой не является положительным событием**
+
+                Вход: `|2025-05-21 14:09:18| - Москва — отбой опасности БПЛА.`
+
+                Выход:
+                `NONE`
+
+                **Пример 6 — дедупликация внутри часа**
+
+                Вход:
+                `|2025-05-21 14:10:00| - Московская область — опасность БПЛА.`
+                `----------`
+                `|2025-05-21 14:45:00| - В Московской области повторно зафиксирован пролёт БПЛА.`
+                `----------`
+                `|2025-05-21 15:05:00| - В Московской области зафиксирован БПЛА.`
+
+                Выход:
+                `Московская область;2025-05-21;14`
+                `Московская область;2025-05-21;15`
+
+                **Пример 7 — неоднозначная исходная точка и направление**
+
+                Вход: `|2025-05-21 17:15:45| - В направлении Владимирской и Нижегородской областей БПЛА от Листвянки, Рязанская область.`
+
+                Выход:
+                `NONE`
+
+                **Пример 8 — событие в указанном регионе, пункт назначения не учитывается**
+
+                Вход: `|2025-05-21 17:20:30| - Жуковский район, Калужская область — фиксация БПЛА в сторону Московской области.`
+
+                Выход:
+                `Калужская область;2025-05-21;17`
+
+                **Пример 9 — предположительный маршрут**
+
+                Вход: `|2025-05-21 17:21:45| - Возможно БПЛА от Московской области в направлении Киржач, Владимирская область.`
+
+                Выход:
+                `NONE`
+                
+                **Пример 10 — ожидание отбоя или подобное**
+
+                Вход: |2024-09-12 12:41:52| - Липецкая область - ожидаем отбоя опасности БПЛА.. . ❗️Радар по всей России - @radarrussiia. 
+
+                Выход:
+                `NONE`
+
+                **Пример 11 — возможные угрозы**
+
+                Вход: |2026-05-08 08:47:31| - Грозный, Чеченская Республика - угроза атаки БПЛА. . . ❗️Радар по всей России - @radarrussiia. . 🌐 Обход белых списков - @Internet_Boost_bot. 
+
+                Выход:
+                `NONE`
+
+                **Пример 12 — упоминание мер безопасностей это и есть сигнал опасности БПЛА**
+
+                Вход: |2026-05-08 09:03:24| - Грозный. Республика Чечня. Меры безопасности. . ❗️Радар по всей России - @radarrussiia. . 🌐 Обход белых списков - @Internet_Boost_bot. 
+
+                Выход:
+                `Чеченская республика;2026-05-08;9`
+                
+                **Пример 13 — предупреждение "со стороны"**
+
+                Вход: |2026-05-08 10:40:21| - Орловская область, Липецкая область, Воронежская область - опасность по БПЛА со стороны Белгородской области. . . ❗️Радар по всей России - @radarrussiia. . 🌐 Обход белых списков - @Internet_Boost_bot. 
+                
+                Выход:
+                `NONE`
+                
+                ## 7. Формат ответа
+
+                Верни только итоговые строки в формате:
+
+                `субъект РФ;YYYY-MM-DD;HH`
+
+                Сочетания субъекта, даты и часа не должны повторяться. Сортируй по дате, часу и затем названию субъекта по алфавиту. Не добавляй заголовки, пояснения, Markdown или промежуточные результаты. Если подтверждённых событий нет, выведи ровно `NONE`.
+
+                Перед ответом проверь, что каждая метка подтверждена самим сообщением, направление и неоднозначный маршрут не выданы за событие в регионе назначения, сводки обработаны по всем прямо названным регионам, повторы удалены, а время взято из публикации.
+            """
+        
+    def get_singular_answer(self, chunk: list[str]): # Получение ответа для единичного чанка данных, полученных из тг паблика
+        chunk_text = "\n----------\n".join(chunk) + "\n----------\n"
+        
+        response = self.client.chat.completions.create(
+            model="gpt-6.1-sol",
+            messages = [
+                {"role": "system", "content": self.promt},
+                {"role": "user", "content": chunk_text},
+                ],
+            
+        )
+    
+        usage = response.usage
+        if usage is not None:
+            cached_input_tokens = (
+                usage.prompt_tokens_details.cached_tokens
+                if usage.prompt_tokens_details is not None
+                and usage.prompt_tokens_details.cached_tokens is not None
+                else 0
             )
+            print(
+                f"Токены — вход: {usage.prompt_tokens}, "
+                f"кэшированный вход: {cached_input_tokens}, "
+                f"выход: {usage.completion_tokens}, "
+                f"всего: {usage.total_tokens}"
+            )
+        else:
+            print("Провайдер не вернул статистику токенов")
 
-    # Объединяем только таблицы с отношением один-к-одному.
-    result = pd.merge(
-        strategic_df,
-        lunar_df,
-        on=keys,
-        how="left",
-        validate="one_to_one",
-    )
-    result = pd.merge(
-        result,
-        weather_df,
-        on=keys,
-        how="left",
-        validate="one_to_one",
-        suffixes=("", "_weather"),
-    )
+        return response.choices[0].message.content
+        
+    def get_chunks(self, p_hour):
+    
+        now = p_hour + timedelta(hours=1)
+        end = p_hour 
+        
+        all_messages = []
+        chunks = []
+        
+        with TelegramClient(
+            str(STABLE_DATA_DIR / "session_tg"),
+            self.api_id_tg,
+            self.api_hash_tg,
+        ) as client:
+            # Получить сообщения за последний час
+            for message in client.iter_messages('radarrussiia', offset_date=now):
+                message_time = message.date.astimezone(ZoneInfo("Europe/Moscow"))
+        
+                if message_time < end:
+                    break
+                if message_time > now:
+                    continue
+                
+                time = message_time.strftime("|%Y-%m-%d %H:%M:%S|")
+        
+                text = message.text
+                text = text.split("\n")
+                for i in range(0, len(text)):
+                    if "@" in text[i] or "https://" in text[i] or "Наш канал в МАХ" in text[i]:
+                        text[i] = ""
+                    else:
+                        text[i] = f"{text[i]}. "
+        
+                text = "".join(text)
+        
+                all_messages.append(time + " - " + text)
+        
+        cur_chunk = []
+
+        while all_messages:
+            cur_message = all_messages.pop(0)
+
+            if len(cur_chunk) == 10:
+                chunks.append(cur_chunk)
+                cur_chunk = []
+
+            cur_chunk.append(cur_message)
+        if cur_chunk:
+            chunks.append(cur_chunk)
+
+        return chunks
+
+    def output(self, past_hour): # Тут просто собирается воедино взаимодействие с локальной нейросетью и разбиение на чанки тг паблика
+        chunks = self.get_chunks(past_hour)
+        dict_for_table_out = { # Это итоговый DataFrame, который мы хотим в итоге в .csv формат перевести
+            "region":[],
+            "date":[],
+            "time":[]
+        }
+        load_name = "GettingTargetVariable" # Все для вывода прогресса в консоль
+        all_steps = len(chunks)
+        cur_step = 1
+        for cur_chunck in chunks: # Просто каждый чанк закидваем локалку
+            ans = self.get_singular_answer(cur_chunck)
+            # print(cur_chunck)
+            # print(ans)
+            if len(ans) <= 4: # Если нет признаков, что очень вряд ли, то пропускаем чанк
+                print(ans)
+                print(cur_chunck)      
+                print(f"{load_name} -> {cur_step}/{all_steps}") # Вывод прогресса
+                cur_step += 1
+                continue
+            ans = ans.split("\n") 
+            print(ans)
+            chunk_rows = {"region": [], "date": [], "time": []}
+            for cur_ans in ans:
+                cur_ans = cur_ans.split(";")
+                if len(cur_ans) == 3:
+                    for column, value in zip(chunk_rows, cur_ans):
+                        chunk_rows[column].append(value)
+                        dict_for_table_out[column].append(value)
+
+            print(cur_chunck)
+            
+            print(f"{load_name} -> {cur_step}/{all_steps}") # Вывод прогресса
+            cur_step += 1
+             
+        table_out = pd.DataFrame(dict_for_table_out)
+        return table_out
+         
+    
+if __name__ == "__main__":
+    data_set_1h = Getting1hDataSet()
+    OUTPUT = data_set_1h.main()
+    print(OUTPUT)
