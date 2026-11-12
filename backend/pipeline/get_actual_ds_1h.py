@@ -9,6 +9,14 @@ from zoneinfo import ZoneInfo
 import math
 from skyfield.api import load
 from skyfield import almanac
+import openmeteo_requests
+import requests_cache
+from retry_requests import retry
+import time
+from pathlib import Path
+
+
+
 
 class listener:
     def __init__(self):
@@ -287,36 +295,634 @@ class TimeLunarFeatures:       #ЕГОРЧИК Помидоррчик делал
 
         return df
 
-    
-    
+# Спецификация колонок: (индекс переменной в ответе API, имя, тип обработки)
+_SURFACE_SPEC = [
+    (0, "temperature",            None),
+    (1, "humidity",               None),
+    (2, "pressure",               None),
+    (3, "cloud_cover",            None),
+    (4, "precipitation",          None),
+    (5, "rain",                   None),
+    (6, "snowfall",               None),
+    (7, "weather_code",           None),
+    (8, "wind_speed_10m",         None),
+    (9, "wind_dir_10m",           "trig"),
+    (10, "wind_speed_100m",       None),
+    (11, "wind_dir_100m",         "trig"),
+]
+
+# ВАЖНО: имена колонок должны СОВПАДАТЬ с тренировочным датасетом
+# (! _get_input_ds.py -> GettingWeatherRate.output):
+#   wind_direction_500m_{i}_cos/sin, geopotential_height_950hPa_{i}, ...
+_UPPER_SPEC = [
+    (0, "wind_speed_500m",            None),
+    (1, "wind_direction_500m",        "trig"),
+    (2, "geopotential_height_950hPa", None),
+    (3, "wind_speed_1000m",           None),
+    (4, "wind_direction_1000m",       "trig"),
+    (5, "geopotential_height_900hPa", None),
+]
+
+def _template_columns(spec, idx_range=(1, 2, 3)):
+    """Эталонный список колонок для одной группы признаков."""
+    cols = []
+    for _, name, transform in spec:
+        for idx in idx_range:
+            if transform == "trig":
+                cols += [f"{name}_{idx}_cos", f"{name}_{idx}_sin"]
+            else:
+                cols.append(f"{name}_{idx}")
+    return cols
+
+
+
+class WeatherFeatures:
+    """
+    Сбор погодных признаков за завершённый час по московскому времени.
+
+    Приземные данные берутся из Forecast API.
+    Высотные данные берутся из GFS Seamless; если они временно недоступны,
+    соответствующие колонки остаются в таблице и заполняются NaN.
+    """
+
+    KEY_COLUMNS = ["region", "date", "hour"]
+
+    def __init__(self, regions):
+        if not isinstance(regions, dict) or not regions:
+            raise ValueError(
+                "regions должен быть непустым словарём "
+                "{название региона: [[lat, lon], [lat, lon], [lat, lon]]}."
+            )
+
+        self.regions = regions
+        for region, points in self.regions.items():
+            if len(points) != 3:
+                raise ValueError(
+                    f"Для региона {region!r} ожидалось 3 точки, получено {len(points)}."
+                )
+
+        # 900 секунд — срок хранения ответа в локальном кэше,
+        # а не период обновления прогноза Open-Meteo.
+        cache_session = requests_cache.CachedSession(
+            ".weather_cache",
+            expire_after=900,
+        )
+        retry_session = retry(
+            cache_session,
+            retries=5,
+            backoff_factor=0.2,
+        )
+        self.client = openmeteo_requests.Client(session=retry_session)
+        self.url = "https://api.open-meteo.com/v1/forecast"
+
+        self.surface_vars = [
+            "temperature_2m",
+            "relative_humidity_2m",
+            "surface_pressure",
+            "cloud_cover",
+            "precipitation",
+            "rain",
+            "snowfall",
+            "weather_code",
+            "wind_speed_10m",
+            "wind_direction_10m",
+            "wind_speed_100m",
+            "wind_direction_100m",
+        ]
+
+        self.upper_vars = [
+            "wind_speed_950hPa",
+            "wind_direction_950hPa",
+            "geopotential_height_950hPa",
+            "wind_speed_900hPa",
+            "wind_direction_900hPa",
+            "geopotential_height_900hPa",
+        ]
+
+    # ------------------------------------------------------------------
+    # Запрос к Open-Meteo
+    # ------------------------------------------------------------------
+    def _fetch(
+        self,
+        latitudes,
+        longitudes,
+        hourly_vars,
+        past_hours,
+        model=None,
+        load_name="WeatherFeatures",
+    ):
+        params = {
+            "latitude": latitudes,
+            "longitude": longitudes,
+            "hourly": hourly_vars,
+            "timezone": "Europe/Moscow",
+            "wind_speed_unit": "ms",
+            "past_hours": past_hours,
+            "forecast_days": 1,
+        }
+        if model:
+            params["models"] = model
+
+        max_attempts = 3
+        for attempt in range(1, max_attempts + 1):
+            try:
+                return self.client.weather_api(self.url, params=params)
+            except Exception as exc:
+                error = str(exc).lower()
+
+                if "minutely api request limit exceeded" in error:
+                    delay, reason = 60, "Превышен минутный лимит API"
+                elif "hourly api request limit exceeded" in error:
+                    delay, reason = 3600, "Превышен часовой лимит API"
+                elif "timeout" in error or "timed out" in error:
+                    delay, reason = min(2 ** attempt, 30), "Таймаут"
+                elif any(code in error for code in [
+                    "503 server error",
+                    "502 server error",
+                    "504 server error",
+                    "500 server error",
+                    "service unavailable"
+                ]):
+                    delay, reason = min(5 * (2 ** (attempt - 1)), 30), (
+                        "Временная ошибка сервера Open-Meteo")
+                else:
+                    raise RuntimeError(
+                        f"{load_name}: ошибка запроса Open-Meteo: {exc}"
+                    ) from exc
+
+                if attempt == max_attempts:
+                    raise RuntimeError(
+                        f"{load_name}: не удалось выполнить запрос после "
+                        f"{max_attempts} попыток. Последняя ошибка: {exc}"
+                    ) from exc
+
+                print(
+                    f"{load_name}: {reason}; повтор "
+                    f"{attempt + 1}/{max_attempts} через {delay} сек."
+                )
+                time.sleep(delay)
+
+        raise RuntimeError(f"{load_name}: не удалось получить ответ API.")
+
+    # ------------------------------------------------------------------
+    # Приведение целевого времени к часовому поясу Москвы
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _normalize_hour(hour):
+        if not isinstance(hour, (datetime, pd.Timestamp)):
+            raise TypeError("hour должен быть datetime или pandas.Timestamp.")
+
+        if hour.tzinfo is None:
+            hour = hour.replace(tzinfo=ZoneInfo("Europe/Moscow"))
+        else:
+            hour = hour.astimezone(ZoneInfo("Europe/Moscow"))
+
+        hour = hour.replace(minute=0, second=0, microsecond=0)
+
+        now = datetime.now(ZoneInfo("Europe/Moscow"))
+        current_floored = now.replace(
+            minute=0,
+            second=0,
+            microsecond=0,
+        )
+
+        # Запрашиваем только полностью завершившиеся часы.
+        if hour >= current_floored:
+            raise ValueError(
+                f"Час {hour:%Y-%m-%d %H}:00 МСК ещё не завершён "
+                "или находится в будущем. Запрашивайте прошедший час."
+            )
+
+        hours_ago = int(
+            (current_floored - hour).total_seconds() // 3600
+        )
+
+        # Ограничение проекта для оперативного режима.
+        # Это защитный предел данного класса, а не утверждение о максимуме API.
+        if hours_ago > 48:
+            raise ValueError(
+                f"Запрошенный час старше установленного проектом лимита "
+                f"в 48 часов: {hour:%Y-%m-%d %H}:00 МСК."
+            )
+
+        # Запас нужен, чтобы API вернул целевой час в часовом массиве.
+        past_hours = max(hours_ago + 2, 2)
+        return hour, past_hours
+
+    # ------------------------------------------------------------------
+    # Преобразование почасового ответа одной координатной точки в DataFrame
+    # ------------------------------------------------------------------
+    def _parse_hourly(self, hourly, region, point_idx, spec):
+        times = pd.date_range(
+            start=pd.to_datetime(hourly.Time(), unit="s", utc=True),
+            end=pd.to_datetime(hourly.TimeEnd(), unit="s", utc=True),
+            freq=pd.Timedelta(seconds=hourly.Interval()),
+            inclusive="left",
+        ).tz_convert("Europe/Moscow")
+
+        data = {
+            "region": region,
+            "date": times.strftime("%Y-%m-%d"),
+            "hour": times.hour,
+        }
+
+        for var_idx, name, transform in spec:
+            values = np.asarray(
+                hourly.Variables(var_idx).ValuesAsNumpy()
+            )
+
+            if len(values) != len(times):
+                raise ValueError(
+                    f"{region}, точка {point_idx}, признак {name}: "
+                    f"длина массива ({len(values)}) не совпадает "
+                    f"с количеством временных меток ({len(times)})."
+                )
+
+            if transform == "trig":
+                radians = np.deg2rad(values)
+                data[f"{name}_{point_idx}_cos"] = np.cos(radians)
+                data[f"{name}_{point_idx}_sin"] = np.sin(radians)
+            else:
+                data[f"{name}_{point_idx}"] = values
+
+        return pd.DataFrame(data)
+
+    # ------------------------------------------------------------------
+    # Сбор данных по всем регионам и координатным точкам
+    # ------------------------------------------------------------------
+    def _fetch_all(
+        self,
+        hourly_vars,
+        spec,
+        past_hours,
+        model=None,
+        load_name="Weather",
+    ):
+        all_frames = []
+
+        for region, points in self.regions.items():
+            latitudes = ",".join(str(point[0]) for point in points)
+            longitudes = ",".join(str(point[1]) for point in points)
+
+            responses = self._fetch(
+                latitudes,
+                longitudes,
+                hourly_vars,
+                past_hours,
+                model=model,
+                load_name=f"{load_name}/{region}",
+            )
+
+            if len(responses) != len(points):
+                raise ValueError(
+                    f"{region}: API вернул {len(responses)} ответов "
+                    f"для {len(points)} координатных точек."
+                )
+
+            point_frames = []
+            for point_idx, response in enumerate(responses, start=1):
+                hourly = response.Hourly()
+                if hourly is None:
+                    raise ValueError(
+                        f"{region}, точка {point_idx}: API не вернул hourly-данные."
+                    )
+
+                point_frames.append(
+                    self._parse_hourly(
+                        hourly,
+                        region,
+                        point_idx,
+                        spec,
+                    )
+                )
+
+            region_df = point_frames[0]
+            for other_df in point_frames[1:]:
+                region_df = pd.merge(
+                    region_df,
+                    other_df,
+                    on=self.KEY_COLUMNS,
+                    how="inner",
+                    validate="one_to_one",
+                )
+
+            all_frames.append(region_df)
+
+        if not all_frames:
+            raise ValueError("Не удалось получить данные ни по одному региону.")
+
+        result = pd.concat(all_frames, ignore_index=True)
+
+        if result.duplicated(self.KEY_COLUMNS).any():
+            duplicates = result.loc[
+                result.duplicated(self.KEY_COLUMNS, keep=False),
+                self.KEY_COLUMNS,
+            ]
+            raise ValueError(
+                "После загрузки обнаружены повторяющиеся ключи "
+                f"(region/date/hour):\n{duplicates.head(10)}"
+            )
+
+        return result
+
+    # ------------------------------------------------------------------
+    # Приземные признаки за один целевой час
+    # ------------------------------------------------------------------
+    def _surface_features(self, hour):
+        hour, past_hours = self._normalize_hour(hour)
+        target_date = hour.strftime("%Y-%m-%d")
+        target_hour = hour.hour
+
+        df = self._fetch_all(
+            self.surface_vars,
+            _SURFACE_SPEC,
+            past_hours,
+            load_name="Surface",
+        )
+
+        df = df[
+            (df["date"] == target_date)
+            & (df["hour"] == target_hour)
+        ].copy()
+
+        if df.empty:
+            raise ValueError(
+                f"Нет приземных данных за {target_date} "
+                f"{target_hour:02d}:00 МСК."
+            )
+
+        received_regions = set(df["region"].unique())
+        expected_regions = set(self.regions)
+        missing_regions = expected_regions - received_regions
+
+        if missing_regions:
+            raise ValueError(
+                "Приземные данные получены не по всем регионам. "
+                f"Отсутствуют: {sorted(missing_regions)}"
+            )
+
+        if df.duplicated(self.KEY_COLUMNS).any():
+            raise ValueError(
+                "В приземных данных есть повторяющиеся записи "
+                "по ключу region/date/hour."
+            )
+
+        return df.reset_index(drop=True)
+
+    # ------------------------------------------------------------------
+    # Высотные признаки за один целевой час
+    # ------------------------------------------------------------------
+    def _upper_air_features(self, hour):
+        hour, past_hours = self._normalize_hour(hour)
+        target_date = hour.strftime("%Y-%m-%d")
+        target_hour = hour.hour
+
+        df = self._fetch_all(
+            self.upper_vars,
+            _UPPER_SPEC,
+            past_hours,
+            model="gfs_seamless",
+            load_name="UpperAir",
+        )
+
+        df = df[
+            (df["date"] == target_date)
+            & (df["hour"] == target_hour)
+        ].copy()
+
+        if df.empty:
+            raise ValueError(
+                f"Нет высотных данных за {target_date} "
+                f"{target_hour:02d}:00 МСК. Возможно, GFS ещё "
+                "не рассчитала этот срок."
+            )
+
+        return df.reset_index(drop=True)
+
+    # ------------------------------------------------------------------
+    # Публичный метод: признаки за один завершённый час
+    # ------------------------------------------------------------------
+    def hour_output(self, hour):
+        hour, _ = self._normalize_hour(hour)
+
+        surface_df = self._surface_features(hour)
+        result = surface_df.copy()
+
+        try:
+            upper_df = self._upper_air_features(hour)
+
+            result = pd.merge(
+                surface_df,
+                upper_df,
+                on=self.KEY_COLUMNS,
+                how="left",
+                validate="one_to_one",
+            )
+            print(
+                f"{hour:%Y-%m-%d %H}:00 МСК: "
+                "приземные и высотные признаки объединены."
+            )
+
+        except ValueError as exc:
+            # Отсутствие высотных данных не отменяет приземные.
+            # Но ошибки приземных данных сюда не попадают: они проверены выше.
+            print(
+                f"Предупреждение: высотные данные за "
+                f"{hour:%Y-%m-%d %H}:00 МСК недоступны: {exc}"
+            )
+            for column in _template_columns(_UPPER_SPEC):
+                if column not in result.columns:
+                    result[column] = np.nan
+
+        # Гарантируем полный набор колонок.
+        for column in _template_columns(_SURFACE_SPEC):
+            if column not in result.columns:
+                result[column] = np.nan
+        for column in _template_columns(_UPPER_SPEC):
+            if column not in result.columns:
+                result[column] = np.nan
+
+        # Фиксируем порядок: ключи, приземные, затем высотные признаки.
+        expected_columns = (
+            self.KEY_COLUMNS
+            + _template_columns(_SURFACE_SPEC)
+            + _template_columns(_UPPER_SPEC)
+        )
+        result = result[expected_columns]
+
+        # Финальные проверки таблицы погоды.
+        expected_regions = set(self.regions)
+        actual_regions = set(result["region"].unique())
+
+        if actual_regions != expected_regions:
+            raise ValueError(
+                "Итоговая погодная таблица содержит не все регионы. "
+                f"Отсутствуют: {sorted(expected_regions - actual_regions)}"
+            )
+
+        if result.duplicated(self.KEY_COLUMNS).any():
+            raise ValueError(
+                "Итоговая погодная таблица содержит дубликаты "
+                "по region/date/hour."
+            )
+
+        if len(result) != len(self.regions):
+            raise ValueError(
+                f"Ожидалось {len(self.regions)} строк (по одной на регион), "
+                f"получено {len(result)}."
+            )
+
+        return result.reset_index(drop=True)
+
+    # ------------------------------------------------------------------
+    # Публичный метод: признаки за диапазон часов [start, end]
+    # ------------------------------------------------------------------
+    def range_output(self, start, end):
+        if start.tzinfo is None:
+            start = start.replace(tzinfo=ZoneInfo("Europe/Moscow"))
+        else:
+            start = start.astimezone(ZoneInfo("Europe/Moscow"))
+
+        if end.tzinfo is None:
+            end = end.replace(tzinfo=ZoneInfo("Europe/Moscow"))
+        else:
+            end = end.astimezone(ZoneInfo("Europe/Moscow"))
+
+        start = start.replace(minute=0, second=0, microsecond=0)
+        end = end.replace(minute=0, second=0, microsecond=0)
+
+        if end < start:
+            raise ValueError("Параметр end не может быть раньше start.")
+
+        now = datetime.now(ZoneInfo("Europe/Moscow"))
+        current_floored = now.replace(
+            minute=0,
+            second=0,
+            microsecond=0,
+        )
+        if end >= current_floored:
+            raise ValueError(
+                "Диапазон содержит текущий незавершённый или будущий час."
+            )
+
+        hours_ago = int(
+            (current_floored - start).total_seconds() // 3600
+        )
+        if hours_ago > 48:
+            raise ValueError(
+                "Диапазон начинается дальше установленного проектом "
+                "48-часового ограничения."
+            )
+
+        past_hours = max(hours_ago + 2, 2)
+
+        surface_df = self._fetch_all(
+            self.surface_vars,
+            _SURFACE_SPEC,
+            past_hours,
+            load_name="RangeSurface",
+        )
+
+        try:
+            upper_df = self._fetch_all(
+                self.upper_vars,
+                _UPPER_SPEC,
+                past_hours,
+                model="gfs_seamless",
+                load_name="RangeUpperAir",
+            )
+            result = pd.merge(
+                surface_df,
+                upper_df,
+                on=self.KEY_COLUMNS,
+                how="left",
+                validate="one_to_one",
+            )
+        except ValueError as exc:
+            print(
+                f"Предупреждение: высотные данные за диапазон "
+                f"недоступны ({exc}). Колонки будут заполнены NaN."
+            )
+            result = surface_df.copy()
+            for column in _template_columns(_UPPER_SPEC):
+                if column not in result.columns:
+                    result[column] = np.nan
+
+        dt_series = (
+            pd.to_datetime(result["date"])
+            + pd.to_timedelta(result["hour"], unit="h")
+        )
+        start_naive = start.replace(tzinfo=None)
+        end_naive = end.replace(tzinfo=None)
+
+        result = result[
+            (dt_series >= start_naive)
+            & (dt_series <= end_naive)
+        ].copy()
+
+        if result.empty:
+            raise ValueError(
+                f"Нет данных за диапазон {start} — {end}."
+            )
+
+        if result.duplicated(self.KEY_COLUMNS).any():
+            raise ValueError(
+                "В range_output обнаружены дубликаты region/date/hour."
+            )
+
+        return result.reset_index(drop=True)
+
+
 if __name__ == "__main__":
-
-    # Создаём объект стратегических признаков
     strategic = TimeStrategicFeatures()
-
-    # Создаём объект лунных признаков
     lunar = TimeLunarFeatures(
         regions=list(strategic.regions.keys())
     )
+    weather = WeatherFeatures(
+        regions=strategic.regions
+    )
 
-    
-    # Выбираем прошедший полный час (он уже полностью известен)
+    # Последний полностью завершившийся час по Москве.
     past_hour = (
         datetime.now(ZoneInfo("Europe/Moscow"))
         .replace(minute=0, second=0, microsecond=0)
         - timedelta(hours=1)
     )
-    
 
-    # Получаем таблицы
+    print("\n" + "=" * 75)
+    print("ЗАГРУЗКА ПРИЗНАКОВ")
+    print("=" * 75)
+    print(f"Целевой час: {past_hour:%Y-%m-%d %H}:00 МСК")
+
     strategic_df = strategic.hour_output(past_hour)
     lunar_df = lunar.hour_output(past_hour)
+    weather_df = weather.hour_output(past_hour)
 
-    # Объединяем таблицы
+    # Проверяем уникальность ключей до объединения.
+    keys = ["region", "date", "hour"]
+    for name, frame in (
+        ("strategic_df", strategic_df),
+        ("lunar_df", lunar_df),
+        ("weather_df", weather_df),
+    ):
+        if frame.duplicated(keys).any():
+            raise ValueError(
+                f"{name}: найдены дубликаты по ключам {keys}."
+            )
+
+    # Объединяем только таблицы с отношением один-к-одному.
     result = pd.merge(
         strategic_df,
         lunar_df,
-        on=["region", "date", "hour"],
+        on=keys,
         how="left",
-        validate="one_to_one"
+        validate="one_to_one",
+    )
+    result = pd.merge(
+        result,
+        weather_df,
+        on=keys,
+        how="left",
+        validate="one_to_one",
+        suffixes=("", "_weather"),
     )
