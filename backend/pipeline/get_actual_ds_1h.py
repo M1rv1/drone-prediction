@@ -31,7 +31,7 @@ class Getting1hDataSet:
         OUTPUT = None
 
         TARGET = GettingTargetVariable()
-        table_of_lunar_target = TARGET.output(self.past_hour)
+        table_of_target = TARGET.output(self.past_hour)
         self.print_message("0/8 - TARGET")
         
         STRATEGIC_FEATURES = TimeStrategicFeatures()
