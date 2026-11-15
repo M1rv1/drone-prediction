@@ -1183,8 +1183,6 @@ class GettingHistoricalStats:  # Тайя делает
               on="_dt", by="region", allow_exact_matches=False)
         df = df.sort_values(["region", "_dt"]).drop(columns=["_dt"])
         return df
-
-
     
 class GettingGlobalAttackLags:     #егорчик-помидорчик делал
     def __init__(self):

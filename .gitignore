@@ -17,3 +17,7 @@ __pycache__/
 
 #Файл сессии тг
 /backend/!stabledata/session_tg.session
+# Local Python virtual environment
+.venv/
+# Local datasets and generated backfills
+/backend/!stabledata/*.csv
