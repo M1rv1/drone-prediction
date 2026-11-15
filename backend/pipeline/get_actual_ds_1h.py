@@ -1,13 +1,7 @@
 import holidays 
 import os
-
 import pandas as pd
 import numpy as np 
-import time
-import requests_cache
-import openmeteo_requests
-from retry_requests import retry
-
 from astral import Observer
 from astral.sun import sun
 from geopy.distance import geodesic
@@ -19,6 +13,10 @@ from skyfield import almanac
 from openai import OpenAI
 from dotenv import load_dotenv
 from telethon import TelegramClient
+import time
+import requests_cache
+import openmeteo_requests
+from retry_requests import retry
 
 STABLE_DATA_DIR = Path(__file__).resolve().parents[1] / "!stabledata"
 
@@ -34,9 +32,9 @@ class Getting1hDataSet:
     def main(self):
         OUTPUT = None
 
-        # TARGET = GettingTargetVariable()
-        # table_of_target = TARGET.output(self.past_hour)
-        # self.print_message("0/8 - TARGET")
+        TARGET = GettingTargetVariable()
+        table_of_target = TARGET.output(self.past_hour)
+        self.print_message("0/8 - TARGET")
         
         STRATEGIC_FEATURES = TimeStrategicFeatures()
         table_of_strategic_features = STRATEGIC_FEATURES.hour_output(self.past_hour)
@@ -51,23 +49,23 @@ class Getting1hDataSet:
         self.print_message("3/8 - table_of_weather_features")
 
         keys = ["region", "date", "hour"]
-        for name, frame in (
-            ("table_of_lunar_features", table_of_lunar_features),
-            ("table_of_strategic_features", table_of_strategic_features),
-            ("table_of_weather_features", table_of_weather_features),
-        ):
-            if frame.duplicated(keys).any():
-                raise ValueError(f"{name}: обнаружены дубликаты по ключам {keys}.")
 
         OUTPUT = pd.merge(
-            table_of_lunar_features, table_of_strategic_features,
-            on=keys, how="left", validate="one_to_one",
+            table_of_strategic_features,
+            table_of_lunar_features,
+            on=keys,
+            how="left",
+            validate="one_to_one"
         )
+
         OUTPUT = pd.merge(
-            OUTPUT, table_of_weather_features,
-            on=keys, how="left", validate="one_to_one",
+            OUTPUT,
+            table_of_weather_features,
+            on=keys,
+            how="left",
+            validate="one_to_one"
         )
-        
+            
         return OUTPUT
     
     def print_message(self, message):
@@ -362,6 +360,9 @@ class TimeLunarFeatures:       #ЕГОРЧИК Помидоррчик делал
 
         return df
 
+
+
+#ПОГОДНЫЕ ПРИЗНАКИ
 # Спецификации переменных Open-Meteo; индексы соответствуют порядку в hourly_vars.
 _SURFACE_SPEC = [
     (0, "temperature_2m", "plain"), (1, "relative_humidity_2m", "plain"),
@@ -387,7 +388,6 @@ def _template_columns(spec):
             else:
                 columns.append(f"{name}_{point_idx}")
     return columns
-
 
 class WeatherFeatures:
     """
@@ -776,7 +776,7 @@ class WeatherFeatures:
                 "приземные и высотные признаки объединены."
             )
 
-        except ValueError as exc:
+        except (ValueError, RuntimeError) as exc:
             # Отсутствие высотных данных не отменяет приземные.
             # Но ошибки приземных данных сюда не попадают: они проверены выше.
             print(
@@ -891,7 +891,7 @@ class WeatherFeatures:
                 how="left",
                 validate="one_to_one",
             )
-        except ValueError as exc:
+        except (ValueError, RuntimeError) as exc:
             print(
                 f"Предупреждение: высотные данные за диапазон "
                 f"недоступны ({exc}). Колонки будут заполнены NaN."
@@ -924,6 +924,7 @@ class WeatherFeatures:
             )
 
         return result.reset_index(drop=True)
+
 
 
 class GettingTargetVariable: 
@@ -1207,7 +1208,7 @@ class GettingTargetVariable:
         dict_for_table_out = { # Это итоговый DataFrame, который мы хотим в итоге в .csv формат перевести
             "region":[],
             "date":[],
-            "time":[]
+            "hour":[]
         }
         load_name = "GettingTargetVariable" # Все для вывода прогресса в консоль
         all_steps = len(chunks)
@@ -1224,7 +1225,7 @@ class GettingTargetVariable:
                 continue
             ans = ans.split("\n") 
             print(ans)
-            chunk_rows = {"region": [], "date": [], "time": []}
+            chunk_rows = {"region": [], "date": [], "hour": []}
             for cur_ans in ans:
                 cur_ans = cur_ans.split(";")
                 if len(cur_ans) == 3:
@@ -1241,7 +1242,7 @@ class GettingTargetVariable:
         return table_out
          
     
-if __name__ == "__main__":
-    data_set_1h = Getting1hDataSet()
-    OUTPUT = data_set_1h.main()
-    print(OUTPUT)
+# if __name__ == "__main__":
+#     data_set_1h = Getting1hDataSet()
+#     OUTPUT = data_set_1h.main()
+#     print(OUTPUT)
