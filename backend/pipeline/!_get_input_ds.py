@@ -107,8 +107,6 @@ class GettingRealDataSet:
         self.print_message("8/8 - table_of_global_atack_features")
         OUTPUT = pd.merge(OUTPUT, table_of_geo_space_features, on=['region', 'date', 'hour'], how='left')
 
-        OUTPUT = OUTPUT.drop(columns=["alert"])
-
         OUTPUT = self.add_exp_time_weight(OUTPUT)
         OUTPUT = self.add_cyclic(OUTPUT)
 
