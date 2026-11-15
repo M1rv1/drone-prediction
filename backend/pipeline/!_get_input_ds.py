@@ -3,11 +3,11 @@ import openmeteo_requests
 import requests_cache
 import time
 import os
-import holidays
-import math
+import holidays 
+import math 
 
 import pandas as pd
-import numpy as np
+import numpy as np 
 import sys
 
 from datetime import datetime, timedelta, timezone
@@ -39,7 +39,7 @@ class GettingRealDataSet:
         WEATHER_FEATURES = GettingWeatherRate()
         table_of_weather_features = WEATHER_FEATURES.output()
         table_of_weather_features.to_csv(STABLE_DATA_DIR / "!WEATHER_FEATURES.csv", index=False)
-
+    
     def main_static_target(self):
         TARGET_VALUES = GettingTargetVariable()
         TARGET_VALUES.output() # Эта хрень без заглушки будет работать часа 4
@@ -51,16 +51,16 @@ class GettingRealDataSet:
         self.print_message("0/8 - TARGET")
 
         STRATEGIC_FEATURES = GettingStrategicValue()
-        table_of_strategic_features = STRATEGIC_FEATURES.output()
+        table_of_strategic_features = STRATEGIC_FEATURES.output() 
         self.print_message("1/8 - table_of_strategic_features")
-
+        
         LUNAR_FEATURES = GettingLunarIllumination()
         table_of_lunar_features = LUNAR_FEATURES.function()
         self.print_message("2/8 - table_of_lunar_features")
         OUTPUT = pd.merge(table_of_lunar_features, table_of_strategic_features, on=['region', 'date', 'hour'], how='left')
 
         table_of_weather_features = pd.read_csv(
-            STABLE_DATA_DIR / "!WEATHER_FEATURES_MERGED_744.csv",
+            STABLE_DATA_DIR / "!WEATHER_FEATURES.csv",
             encoding="utf-8-sig",
         )
 
@@ -72,11 +72,11 @@ class GettingRealDataSet:
         )
         table_of_weather_features["date"] = weather_dt.dt.strftime("%Y-%m-%d")
         table_of_weather_features["hour"] = weather_dt.dt.hour
-        ### Костыль из-за ошибки
+        ### Костыль из-за ошибки 
 
         self.print_message("3/8 - table_of_weather_features")
         OUTPUT = pd.merge(OUTPUT, table_of_weather_features, on=['region', 'date', 'hour'], how='left')
-
+        
         TIME_FEATURES = GettingTimeFeatures()
         table_of_time_features = TIME_FEATURES.output()
         self.print_message("4/8 - table_of_time_features")
@@ -85,19 +85,19 @@ class GettingRealDataSet:
         HISTORICAL_FEATURES = GettingHistoricalStats()
         table_of_historical_features = HISTORICAL_FEATURES.output(TARGET)
         self.print_message("5/8 - table_of_historical_features")
-        merged = self.normalize_keys(OUTPUT).merge(self.normalize_keys(table_of_historical_features), on=["region", "date", "hour"], how="left", validate="one_to_one", indicator=True)
+        merged = self.normalize_keys(OUTPUT).merge(self.normalize_keys(table_of_historical_features), on=["region", "date", "hour"], how="left", validate="one_to_one", indicator=True)    
         OUTPUT = merged.drop(columns="_merge")
-
+        
         GLOBAL_ATACKS_FEATURES = GettingGlobalAttackLags()
         table_of_global_atack_features = GLOBAL_ATACKS_FEATURES.output(TARGET)
         self.print_message("6/8 - table_of_global_atack_features")
-        merged = self.normalize_keys(OUTPUT).merge(self.normalize_keys(table_of_global_atack_features), on=["region", "date", "hour"], how="left", validate="one_to_one", indicator=True)
+        merged = self.normalize_keys(OUTPUT).merge(self.normalize_keys(table_of_global_atack_features), on=["region", "date", "hour"], how="left", validate="one_to_one", indicator=True)    
         OUTPUT = merged.drop(columns="_merge")
 
         NEIGHBORS_FEATURES = GettingNeighborsValues()
         table_of_neighbor_features = NEIGHBORS_FEATURES.output(TARGET)
         self.print_message("7/8 - table_of_neighbor_features")
-        merged = self.normalize_keys(OUTPUT).merge(self.normalize_keys(table_of_neighbor_features), on=["region", "date", "hour"], how="left", validate="one_to_one", indicator=True)
+        merged = self.normalize_keys(OUTPUT).merge(self.normalize_keys(table_of_neighbor_features), on=["region", "date", "hour"], how="left", validate="one_to_one", indicator=True)    
         OUTPUT = merged.drop(columns="_merge")
 
         GEO_SPACE_FEATURES = GettingGeoSpaceValue()
@@ -107,15 +107,13 @@ class GettingRealDataSet:
         self.print_message("8/8 - table_of_global_atack_features")
         OUTPUT = pd.merge(OUTPUT, table_of_geo_space_features, on=['region', 'date', 'hour'], how='left')
 
-        OUTPUT = OUTPUT.drop(columns=["alert"])
-
         OUTPUT = self.add_exp_time_weight(OUTPUT)
         OUTPUT = self.add_cyclic(OUTPUT)
 
         OUTPUT = self.add_target_to_features(OUTPUT, TARGET)
 
         return OUTPUT
-
+    
     def print_message(self, message):
             print("="*45)
             print(message)
@@ -144,20 +142,20 @@ class GettingRealDataSet:
             df["date"] = pd.to_datetime(df["date"]).dt.strftime("%Y-%m-%d")
             df["hour"] = pd.to_numeric(df["hour"]).astype("int64")
             return df
-
+    
     def add_cyclic(self, df):
-        dt = pd.to_datetime(df["date"]) + pd.to_timedelta(df["hour"], unit="h")
+        dt = pd.to_datetime(df["date"]) + pd.to_timedelta(df["hour"], unit="h")   
         df["hour_sin"] = np.sin(2 * np.pi * df["hour"] / 24)
         df["hour_cos"] = np.cos(2 * np.pi * df["hour"] / 24)
         df["weekday_sin"] = np.sin(2 * np.pi * dt.dt.dayofweek / 7)
         df["weekday_cos"] = np.cos(2 * np.pi * dt.dt.dayofweek / 7) # день недели
         df["season_sin"] = np.sin(2 * np.pi * dt.dt.dayofyear / 365.25)
         df["season_cos"] = np.cos(2 * np.pi * dt.dt.dayofyear / 365.25)# время года
-        return df
-
+        return df 
+      
     def clean_target(self, path):
         t = pd.read_csv(path)
-        t = t.rename(columns={"time": "hour"})
+        t = t.rename(columns={"time": "hour"})     
         fix = {"Башкортостан": "Республика Башкортостан",
             "Калмыкия": "Республика Калмыкия",
             "Марий Эл": "Республика Марий Эл",
@@ -165,7 +163,7 @@ class GettingRealDataSet:
             "Мордовия? subject is Республика Мордовия": "Республика Мордовия",
             "Татарстан": "Республика Татарстан",
             "Республика Удмуртия": "Удмуртская Республика",
-            "Республика Чувашия": "Чувашская Республика"
+            "Республика Чувашия": "Чувашская Республика"                          
         }
         t["region"] = t["region"].replace(fix)
         t = t.drop_duplicates()
@@ -228,7 +226,7 @@ class GettingRealDataSet:
 
 # Все это прогоняется на наших компах, поэтому все результаты находяться в папаке stabledata
 # СТАТИЧЕСКАЯ ИНИЦИАЛИЗАЦИЯ
-class GettingTargetVariable:
+class GettingTargetVariable: 
     def __init__(self):
 
         load_dotenv()
@@ -380,35 +378,35 @@ class GettingTargetVariable:
 
                 Выход:
                 `NONE`
-
+                
                 **Пример 10 — ожидание отбоя или подобное**
 
-                Вход: |2024-09-12 12:41:52| - Липецкая область - ожидаем отбоя опасности БПЛА.. . ❗️Радар по всей России - @radarrussiia.
+                Вход: |2024-09-12 12:41:52| - Липецкая область - ожидаем отбоя опасности БПЛА.. . ❗️Радар по всей России - @radarrussiia. 
 
                 Выход:
                 `NONE`
 
                 **Пример 11 — возможные угрозы**
 
-                Вход: |2026-05-08 08:47:31| - Грозный, Чеченская Республика - угроза атаки БПЛА. . . ❗️Радар по всей России - @radarrussiia. . 🌐 Обход белых списков - @Internet_Boost_bot.
+                Вход: |2026-05-08 08:47:31| - Грозный, Чеченская Республика - угроза атаки БПЛА. . . ❗️Радар по всей России - @radarrussiia. . 🌐 Обход белых списков - @Internet_Boost_bot. 
 
                 Выход:
                 `NONE`
 
                 **Пример 12 — упоминание мер безопасностей это и есть сигнал опасности БПЛА**
 
-                Вход: |2026-05-08 09:03:24| - Грозный. Республика Чечня. Меры безопасности. . ❗️Радар по всей России - @radarrussiia. . 🌐 Обход белых списков - @Internet_Boost_bot.
+                Вход: |2026-05-08 09:03:24| - Грозный. Республика Чечня. Меры безопасности. . ❗️Радар по всей России - @radarrussiia. . 🌐 Обход белых списков - @Internet_Boost_bot. 
 
                 Выход:
                 `Чеченская республика;2026-05-08;9`
-
+                
                 **Пример 13 — предупреждение "со стороны"**
 
-                Вход: |2026-05-08 10:40:21| - Орловская область, Липецкая область, Воронежская область - опасность по БПЛА со стороны Белгородской области. . . ❗️Радар по всей России - @radarrussiia. . 🌐 Обход белых списков - @Internet_Boost_bot.
-
+                Вход: |2026-05-08 10:40:21| - Орловская область, Липецкая область, Воронежская область - опасность по БПЛА со стороны Белгородской области. . . ❗️Радар по всей России - @radarrussiia. . 🌐 Обход белых списков - @Internet_Boost_bot. 
+                
                 Выход:
                 `NONE`
-
+                
                 ## 7. Формат ответа
 
                 Верни только итоговые строки в формате:
@@ -422,16 +420,16 @@ class GettingTargetVariable:
         # Сам промт, который возможно стоит поменять немного
 
     def get_singular_answer(self, chunk): # Получение ответа для единичного чанка данных, полученных из тг паблика
-
+        
         response = self.client.chat.completions.create(
             model="gpt-6.1-sol",
             messages = [
                 {"role": "system", "content": self.promt},
                 {"role": "user", "content": chunk},
                 ],
-
+            
         )
-
+ 
         usage = response.usage
         if usage is not None:
             cached_input_tokens = (
@@ -450,7 +448,7 @@ class GettingTargetVariable:
             print("Провайдер не вернул статистику токенов")
 
         return response.choices[0].message.content
-
+        
     def get_data_from_tg(self, chunk_size = 10): # Вычленение данныз из скаченных логов паблика
         with open(STABLE_DATA_DIR / "logs_tg.json", encoding="utf-8-sig") as f:
             data = json.load(f)
@@ -469,7 +467,7 @@ class GettingTargetVariable:
                     add = ""
                     for object in message["text"]:
                         if type(object) is dict:
-                            add += f"{object["text"]}. "
+                            add += f"{object["text"]}. "      
                         elif type(object) is str:
                             add += object
                     add = add.replace("\n", ". ")
@@ -492,10 +490,10 @@ class GettingTargetVariable:
         for messages in chunks_with_messages: # Сейчас каждый чанк это лист из сообщений, а надо за место листа один string
             cur_str = ""
             for cur_message in messages:
-                cur_str += f"{cur_message}\n----------\n" # Сообщения разделяются именно тирешками этими
+                cur_str += f"{cur_message}\n----------\n" # Сообщения разделяются именно тирешками этими 
             chunks_output.append(cur_str)
-
-        return chunks_output # Лист из чанков и выводится
+        
+        return chunks_output # Лист из чанков и выводится 
 
     def output(self): # Тут просто собирается воедино взаимодействие с локальной нейросетью и разбиение на чанки тг паблика
         chunks = self.get_data_from_tg()
@@ -514,11 +512,11 @@ class GettingTargetVariable:
             # print(ans)
             if len(ans) <= 4: # Если нет признаков, что очень вряд ли, то пропускаем чанк
                 print(ans)
-                print(cur_chunck)
+                print(cur_chunck)      
                 print(f"{load_name} -> {cur_step}/{all_steps}") # Вывод прогресса
                 cur_step += 1
                 continue
-            ans = ans.split("\n")
+            ans = ans.split("\n") 
             print(ans)
             chunk_rows = {"region": [], "date": [], "time": []}
             for cur_ans in ans:
@@ -543,10 +541,10 @@ class GettingTargetVariable:
                 )
 
             print(cur_chunck)
-
+            
             print(f"{load_name} -> {cur_step}/{all_steps}") # Вывод прогресса
             cur_step += 1
-
+             
         table_out = pd.DataFrame(dict_for_table_out)
         # print(table_out)
         return table_out
@@ -559,7 +557,7 @@ class GettingWeatherRate: # Здесь тоже будет использова�
         ) # создается кэш таблица, чтобы не обращаться много раз, если уже обращался
         retry_session = retry(cache_session, retries=5, backoff_factor=0.2) # Устанавливает количество повторных попыток, если no response
         self.openmeteo = openmeteo_requests.Client(session=retry_session) # Как с openai мы создаем клиент, чтобы при помощи него уже получать данные
-        self.regions = { # Каждый регион рф с тремя точками, чтобы более взвешенно было использовать вообще эти признкаи
+        self.regions = { # Каждый регион рф с тремя точками, чтобы более взвешенно было использовать вообще эти признкаи 
             "Республика Адыгея": [[44.92605894326964, 39.24149112387687], [44.898244027862106, 40.17244003556427], [44.16958498352041, 40.267162965300464]],
             "Республика Башкортостан": [[55.758911687514434, 56.19473348179365], [54.14416370746018, 55.83185569048906], [53.03134045716681, 57.646244647011976]],
             "Республика Бурятия": [[55.26631900718118, 112.36818504955477], [52.70937855394234, 109.29201340156052], [52.03867527645436, 100.94240464271897]],
@@ -644,7 +642,7 @@ class GettingWeatherRate: # Здесь тоже будет использова�
             "Чукотский автономный округ": [[68.51055905518406, 164.76927100035735], [64.75592058976905, 172.02374373693084], [67.50771323171331, -179.8289253435327]],
             "Ямало-Ненецкий автономный округ": [[70.06478636293643, 70.3983911298984], [64.45283990367591, 73.65034418926862], [68.05601392799468, 79.80268781510419]],
         } # Стоит закглушка ввиде комметария
-
+        
     def _fetch_hourly(self, url, params, load_name):
         max_attempts = 3
         for attempt in range(1, max_attempts + 1):
@@ -722,7 +720,7 @@ class GettingWeatherRate: # Здесь тоже будет использова�
                 latitude, longitude = points[i][0], points[i][1]
                 for time1, time2 in [["2023-08-30", "2024-09-18"], ["2024-09-19", "2025-09-19"], ["2025-09-20", "2026-10-14"]]: # Перебираю каждый период
                                     # разделение на эти дипазоны обусловлено ограничениями самого API - просто не дает столько данных выдать за один раз
-                    params_1 = { # Параметры для передачи самой API 1
+                    params_1 = { # Параметры для передачи самой API 1 
                         "latitude": latitude,
                         "longitude": longitude,
                         "start_date": time1,
@@ -743,7 +741,7 @@ class GettingWeatherRate: # Здесь тоже будет использова�
                         ],
                         "timezone": "Europe/Moscow",
                         "wind_speed_unit": "ms" # Размерность метры в сек
-                    }
+                    } 
 
                     params_2 = { # Параметры для передачи самой API 2
                         "latitude": latitude,
@@ -777,8 +775,8 @@ class GettingWeatherRate: # Здесь тоже будет использова�
                         params_2,
                         load_name,
                     )
-
-                    #
+                                
+                    # 
                     # Именно поэтому у нас было два набора параметров, так как ветер на высоте 500+ метров не по одному источнику получается
 
                     times = pd.date_range(
@@ -846,7 +844,7 @@ class GettingWeatherRate: # Здесь тоже будет использова�
 
             # Ну это костыль некоторый, можно было и более ясно сделать объединение таблиц одного региона, но я не знаю как. Можете не думать об этом
 
-            all_regions_frames.append(region_data_123) # Добавляем уже конкретный субъект в лист со всеми регионами
+            all_regions_frames.append(region_data_123) # Добавляем уже конкретный субъект в лист со всеми регионами 
 
         all_regions_frames = pd.concat(all_regions_frames, ignore_index= True) # Переводим лист с табличиками всех регионов в одну общую таблицу
         return all_regions_frames
@@ -859,7 +857,7 @@ class GettingLunarIllumination:      #EGORRRRRRRR Далает
         # Часовой пояс, который используется в нашей таблице
         self.moscow_tz = ZoneInfo("Europe/Moscow")
 
-        #
+        # 
         SKYFIELD_DIR = STABLE_DATA_DIR
         SKYFIELD_DIR.mkdir(parents=True, exist_ok=True)
         skyfield = Loader(str(SKYFIELD_DIR))
@@ -894,18 +892,17 @@ class GettingLunarIllumination:      #EGORRRRRRRR Далает
         else:
             return "Убывающий серп"
 
-    def function(self, start_date=None, end_date=None):
+    def function(self):
          # Начало периода: 1 августа 2023 года, 00:00 по Москве
-        current_time = (
-            datetime.fromisoformat(start_date).replace(tzinfo=self.moscow_tz)
-            if start_date
-            else datetime(2023, 8, 1, 0, tzinfo=self.moscow_tz)
+        current_time = datetime(
+            2023, 8, 1, 0, 0,
+            tzinfo=self.moscow_tz
         )
 
-        end_time = (
-            datetime.fromisoformat(end_date).replace(tzinfo=self.moscow_tz)
-            if end_date
-            else datetime(2026, 10, 14, 23, tzinfo=self.moscow_tz)
+        # Конец периода: 14.10.2026, 23:00 по московскому времени
+        end_time = datetime(
+            2026, 10, 14, 23, 0,
+            tzinfo=self.moscow_tz
         )
 
         # Создаём список временных отметок с шагом ровно один час
@@ -956,7 +953,7 @@ class GettingLunarIllumination:      #EGORRRRRRRR Далает
         regions = ["Республика Адыгея", "Республика Башкортостан", "Республика Бурятия", "Республика Алтай", "Республика Дагестан", "Республика Ингушетия", "Кабардино-Балкарская Республика", "Республика Калмыкия", "Карачаево-Черкесская Республика", "Республика Карелия", "Республика Коми", "Республика Марий Эл", "Республика Мордовия", "Республика Саха (Якутия)", "Республика Северная Осетия – Алания", "Республика Татарстан", "Республика Тыва", "Удмуртская Республика", "Республика Хакасия", "Чеченская Республика", "Чувашская Республика", "Алтайский край", "Краснодарский край", "Красноярский край", "Приморский край", "Ставропольский край", "Хабаровский край", "Амурская область", "Архангельская область", "Астраханская область", "Белгородская область", "Брянская область", "Владимирская область", "Волгоградская область", "Вологодская область", "Воронежская область", "Ивановская область", "Иркутская область", "Калининградская область", "Калужская область", "Камчатский край", "Кемеровская область", "Кировская область", "Костромская область", "Курганская область", "Курская область", "Ленинградская область", "Липецкая область", "Магаданская область", "Московская область", "Мурманская область", "Нижегородская область", "Новгородская область", "Новосибирская область", "Омская область", "Оренбургская область", "Орловская область", "Пензенская область", "Пермский край", "Псковская область", "Ростовская область", "Рязанская область", "Самарская область", "Саратовская область", "Сахалинская область", "Свердловская область", "Смоленская область", "Тамбовская область", "Тверская область", "Томская область", "Тульская область", "Тюменская область", "Ульяновская область", "Челябинская область", "Забайкальский край", "Ярославская область", "Москва", "Санкт-Петербург", "Еврейская автономная область", "Ненецкий автономный округ", "Ханты-Мансийский автономный округ – Югра", "Чукотский автономный округ", "Ямало-Ненецкий автономный округ"]
         for cur_region in regions:
             table_out.append(pd.DataFrame({
-                "region": cur_region,
+                "region": cur_region, 
                 "date": [
                     moment.strftime("%Y-%m-%d")
                     for moment in moscow_times
@@ -979,13 +976,13 @@ class GettingLunarIllumination:      #EGORRRRRRRR Далает
        #  Возвращаем таблицу в основной код программы
         table_out['hour'] = table_out['hour'].astype('int')
         return table_out
-
+ 
 class GettingTimeFeatures:  # Тайя делает
     def __init__(self):
         self.regions = GettingWeatherRate().regions
-        self.start = "2023-08-30 00:00:00"
-        self.end = "2026-11-13 23:00:00"
-
+        self.start = "2023-08-01 00:00:00"
+        self.end = "2026-10-14 00:00:00"
+        
 # только для тестов: генерирует таблицу date + hour
     def make_skeleton(self):
         hours = pd.date_range(start=self.start, end=self.end, freq="h")
@@ -993,21 +990,21 @@ class GettingTimeFeatures:  # Тайя делает
         skeleton["date"] = skeleton["datetime_hour"].dt.date
         skeleton["hour"] = skeleton["datetime_hour"].dt.hour
         return skeleton
-
+    
     def add_calendar(self, df):
         d = pd.to_datetime(df["date"])
         df["is_weekend"] = (d.dt.dayofweek >= 5).astype(int)
-
+            
         years =  d.dt.year.unique().tolist()
         ru = holidays.Russia(years=years)
         ua = holidays.Ukraine(years=years)
-
+            
         df["is_holiday_ru"] = d.dt.date.isin(ru).astype(int)
         df["is_holiday_ua"] = d.dt.date.isin(ua).astype(int)
 
-
+        
         return df
-
+      
     def sun_features(self, lat, lon, day):
         obs = Observer(latitude=lat, longitude=lon)
         try:
@@ -1018,15 +1015,15 @@ class GettingTimeFeatures:  # Тайя делает
             polar = "no"
         except ValueError:
             sunset_h = None
-            if 4 <= day.month <= 9:
+            if 4 <= day.month <= 9:   
                 polar = "day" # лето: полярный день
                 dark_h = 0
             else:                            # зима: полярная ночь
                 polar = "night"
                 dark_h = 24
-
+                
         return dark_h, sunset_h, polar
-
+      
     def add_sun(self, df):
         df["_day"] = pd.to_datetime(df["date"]).dt.date        # ключ одного формата
 
@@ -1043,11 +1040,11 @@ class GettingTimeFeatures:  # Тайя делает
 
         df = pd.merge(df, sun_table, on=["region", "_day"], how="left")
         df["hours_to_sunset"] = np.where(df["polar"] == "day", 24,
-        np.where(df["polar"] == "night", 0, df["sunset_h"] - df["hour"]))
+        np.where(df["polar"] == "night", 0, df["sunset_h"] - df["hour"]))                          
 
-        df = df.drop(columns=["_day", "sunset_h", "polar"])
+        df = df.drop(columns=["_day", "sunset_h", "polar"])                         
         return df
-
+    
     def output(self):
         skeleton = self.make_skeleton()
         skeleton = skeleton.drop(columns=["datetime_hour"])
@@ -1064,7 +1061,7 @@ class GettingTimeFeatures:  # Тайя делает
         skeleton = self.make_skeleton().drop(columns=["datetime_hour"])
         skeleton["date"] = skeleton["date"].astype(str)
         return self.add_sun(self.add_calendar(skeleton))
-
+      
 class GettingStrategicValue: # Тайя далает
     def __init__(self):
         self.border = [
@@ -1086,7 +1083,7 @@ class GettingStrategicValue: # Тайя далает
             dist[region] = self.dist_to_border(lat_c, lon_c)
         df["dist_to_border_km"] = df["region"].map(dist)
         return df
-
+    
     def dist_to_border(self, lat, lon):
         distances = []
         for point in self.border:
@@ -1111,7 +1108,7 @@ class GettingStrategicValue: # Тайя далает
         res = self.region_table()
         time_features = GettingTimeFeatures()
         time_features.start = "2023-08-30 00:00:00"
-        time_features.end = "2026-11-13 23:00:00"
+        time_features.end = "2026-10-14 00:00:00"
 
         hourly = time_features.make_skeleton().drop(columns="datetime_hour")
         hourly["date"] = hourly["date"].astype(str)
@@ -1124,25 +1121,25 @@ class GettingStrategicValue: # Тайя далает
         )
 
         return hourly
-
+    
 
 class GettingHistoricalStats:  # Тайя делает
     def __init__(self):
         self.windows =  {
             "3h":3,
-            "6h": 6,
-            "12h": 12,
-            "1d": 24,
-            "2d": 48,
-            "3d": 72,
-            "7d": 168,
+            "6h": 6, 
+            "12h": 12, 
+            "1d": 24, 
+            "2d": 48, 
+            "3d": 72, 
+            "7d": 168, 
             "30d": 720}
-        self.attack_counts = [5, 10, 20]
+        self.attack_counts = [5, 10, 20]   
     def output(self, target):
         df = GettingTimeFeatures().make_skeleton().drop(columns=["datetime_hour"])
         df = self.add_frequency(df, target)
         df = self.add_intervals(df, target)
-        return df
+        return df               
 
     def add_frequency(self, df, target):
         df = df.copy()
@@ -1161,7 +1158,7 @@ class GettingHistoricalStats:  # Тайя делает
             )                                          # твой цикл
         df = df.drop(columns=['_date','_dt'])                      # помощники
         return df
-
+    
     def add_intervals(self, df, target):
         df = df.copy()
         t = target.copy()
@@ -1186,9 +1183,7 @@ class GettingHistoricalStats:  # Тайя делает
               on="_dt", by="region", allow_exact_matches=False)
         df = df.sort_values(["region", "_dt"]).drop(columns=["_dt"])
         return df
-
-
-
+    
 class GettingGlobalAttackLags:     #егорчик-помидорчик делал
     def __init__(self):
         # Промежутки времени для первого признака
@@ -1421,7 +1416,7 @@ class GettingNeighborsValues:
 
         df = df.drop(columns=["_date", "_dt", "nbr_alert", "datetime_hour", "alert"])
         return df
-
+    
 class GettingGeoSpaceValue:
     def __init__(self):
         self.moscow_tz = ZoneInfo("Europe/Moscow")
@@ -1769,9 +1764,9 @@ class GettingGeoSpaceValue:
             self.coords_of_regions[region].append(coord)
 
         for region, list_coord in GettingWeatherRate().regions.items():
-            for coord in list_coord:
+            for coord in list_coord:    
                 self.coords_of_regions[region].append(coord)
-
+            
 
     def is_outward(self, point1, point2):
         lat1, lon1 = point1
@@ -1780,8 +1775,8 @@ class GettingGeoSpaceValue:
         azimuth, _, _ = g.inv(lon1, lat1, lon2, lat2)
         a_deg = (azimuth + 360) % 360
         if (a_deg >= 0 and a_deg <= 180) or (a_deg >= 350 and a_deg <= 360):
-            return True
-        return False
+            return True 
+        return False 
 
     def _local_xy_km(self, lat0, lon0, lat, lon):
         x = (lon - lon0) * 111.320 * math.cos(math.radians((lat0 + lat) / 2))
@@ -1808,7 +1803,7 @@ class GettingGeoSpaceValue:
                 return True
         return False
 
-
+  
     def first_part(self):
         regions = ["Республика Адыгея", "Республика Башкортостан", "Республика Бурятия", "Республика Алтай", "Республика Дагестан", "Республика Ингушетия", "Кабардино-Балкарская Республика", "Республика Калмыкия", "Карачаево-Черкесская Республика", "Республика Карелия", "Республика Коми", "Республика Марий Эл", "Республика Мордовия", "Республика Саха (Якутия)", "Республика Северная Осетия – Алания", "Республика Татарстан", "Республика Тыва", "Удмуртская Республика", "Республика Хакасия", "Чеченская Республика", "Чувашская Республика", "Алтайский край", "Краснодарский край", "Красноярский край", "Приморский край", "Ставропольский край", "Хабаровский край", "Амурская область", "Архангельская область", "Астраханская область", "Белгородская область", "Брянская область", "Владимирская область", "Волгоградская область", "Вологодская область", "Воронежская область", "Ивановская область", "Иркутская область", "Калининградская область", "Калужская область", "Камчатский край", "Кемеровская область", "Кировская область", "Костромская область", "Курганская область", "Курская область", "Ленинградская область", "Липецкая область", "Магаданская область", "Московская область", "Мурманская область", "Нижегородская область", "Новгородская область", "Новосибирская область", "Омская область", "Оренбургская область", "Орловская область", "Пензенская область", "Пермский край", "Псковская область", "Ростовская область", "Рязанская область", "Самарская область", "Саратовская область", "Сахалинская область", "Свердловская область", "Смоленская область", "Тамбовская область", "Тверская область", "Томская область", "Тульская область", "Тюменская область", "Ульяновская область", "Челябинская область", "Забайкальский край", "Ярославская область", "Москва", "Санкт-Петербург", "Еврейская автономная область", "Ненецкий автономный округ", "Ханты-Мансийский автономный округ – Югра", "Чукотский автономный округ", "Ямало-Ненецкий автономный округ"]
         f = open(STABLE_DATA_DIR / "terrain_binary_ru.csv", encoding="utf-8-sig")
@@ -1850,16 +1845,16 @@ class GettingGeoSpaceValue:
                 ],
                 "neighbors": self.number_of_neighbors[region],
                 "mountains": region_nature_types[region][0],
-                "plato": region_nature_types[region][1],
+                "plato": region_nature_types[region][1], 
                 'taiga': region_nature_types[region][2],
                 'steppe': region_nature_types[region][3],
                 'tundra': region_nature_types[region][4],
                 'under_vector': 0
             }))
         table_first_part_out = pd.concat(table_first_part_out, ignore_index=True)
-
+    
         return table_first_part_out
-
+    
     def clean_target(self, t):
         fix = {"Башкортостан": "Республика Башкортостан",
             "Калмыкия": "Республика Калмыкия",
@@ -1868,12 +1863,12 @@ class GettingGeoSpaceValue:
             "Мордовия? subject is Республика Мордовия": "Республика Мордовия",
             "Татарстан": "Республика Татарстан",
             "Республика Удмуртия": "Удмуртская Республика",
-            "Республика Чувашия": "Чувашская Республика"
+            "Республика Чувашия": "Чувашская Республика"                          
         }
         t["region"] = t["region"].replace(fix)
         t = t.drop_duplicates()
         return t
-
+    
     def vector_part(self, schea, target, d, w):
         """Build leakage-free vector risk from one vector per regional attack episode."""
         target_table = self.clean_target(target[["region", "date", "hour"]].copy())
@@ -2030,7 +2025,7 @@ class GettingGeoSpaceValue:
             for region, dt in zip(fillin_table["region"], fillin_table["_dt"])
         ]
         fillin_table = fillin_table.drop(columns=["_dt"])
-        return fillin_table
+        return fillin_table 
 
     def output(self, target, d, w):
         d1 = self.first_part()
@@ -2050,7 +2045,7 @@ if __name__ == "__main__":
     print("")
 
     if input == 1:
-
+        
         OUTPUT = data_set.main()
         create_bd(OUTPUT)
         print(OUTPUT.sample(40))

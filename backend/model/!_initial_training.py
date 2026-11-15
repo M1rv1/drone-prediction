@@ -33,6 +33,7 @@ class BaseModel:
             ~self.X_and_Y["region"].isin(EXCLUDED_REGIONS)
         ].copy()  #$##############
         self.X_and_Y["_dt"] = pd.to_datetime(self.X_and_Y["date"]) + pd.to_timedelta(self.X_and_Y["hour"], unit="h")
+        self.X_and_Y = self.X_and_Y.drop(columns=['alert'])
         self.train = None
         self.test = None
         self.valid = None
