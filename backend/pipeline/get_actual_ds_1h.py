@@ -17,6 +17,7 @@ import time
 import requests_cache
 import openmeteo_requests
 from retry_requests import retry
+import duckdb
 
 STABLE_DATA_DIR = Path(__file__).resolve().parents[1] / "!stabledata"
 
@@ -31,6 +32,8 @@ class Getting1hDataSet:
         
     def main(self):
         OUTPUT = None
+
+        keys = ["region", "date", "hour"]
 
         TARGET = GettingTargetVariable()
         table_of_target = TARGET.output(self.past_hour)
@@ -48,7 +51,22 @@ class Getting1hDataSet:
         table_of_weather_features = WEATHER_FEATURES.hour_output(self.past_hour)
         self.print_message("3/8 - table_of_weather_features")
 
-        keys = ["region", "date", "hour"]
+        # Загружаем исторические данные атак
+        db_path = STABLE_DATA_DIR.parent / "!DB" / "DataBase.duckdb"
+
+        with duckdb.connect(str(db_path), read_only=True) as con:
+            historical_target = con.execute("""
+                SELECT
+                    date,
+                    hour,
+                    SUM(COALESCE(alert, 0)) AS alert
+                FROM actual
+                GROUP BY date, hour
+            """).fetchdf()
+
+        GLOBAL_ATTACK_LAGS = GettingGlobalAttackLags()
+        table_of_lags_features = GLOBAL_ATTACK_LAGS.output(table_of_strategic_features[keys].copy(), historical_target)
+        self.print_message("4/8 -  table_of_lags_features")
 
         OUTPUT = pd.merge(
             table_of_strategic_features,
@@ -61,6 +79,14 @@ class Getting1hDataSet:
         OUTPUT = pd.merge(
             OUTPUT,
             table_of_weather_features,
+            on=keys,
+            how="left",
+            validate="one_to_one"
+        )
+
+        OUTPUT = pd.merge(
+            OUTPUT,
+            table_of_lags_features,
             on=keys,
             how="left",
             validate="one_to_one"
@@ -1240,7 +1266,175 @@ class GettingTargetVariable:
              
         table_out = pd.DataFrame(dict_for_table_out)
         return table_out
-         
+
+
+
+class GettingGlobalAttackLags:  # Лаги атак на час раньше
+
+    def __init__(self):
+        # Промежутки времени для расчёта количества атак
+        self.windows = {
+            "6h": 6,
+            "12h": 12,
+            "1d": 24,
+            "2d": 48,
+            "3d": 72,
+            "7d": 168,
+            "30d": 720
+        }
+
+        # Длина интервала для определения тренда атак
+        self.trend_interval = 3
+
+    def add_global_attack_counts(self, df, target):
+        df = df.copy()
+        target = target.copy()
+
+        # В таргете час называется time,
+        # а в основном наборе данных — hour
+        if "hour" not in target.columns and "time" in target.columns:
+            target = target.rename(columns={"time": "hour"})
+
+        # Приводим часы к целым числам
+        df["hour"] = pd.to_numeric(df["hour"]).astype(int)
+        target["hour"] = pd.to_numeric(target["hour"]).astype(int)
+
+        # Собираем дату и час в единый временной показатель
+        df["_dt"] = (
+            pd.to_datetime(df["date"], format="%Y-%m-%d").dt.normalize()
+            + pd.to_timedelta(df["hour"], unit="h")
+        )
+
+        target["_dt"] = (
+            pd.to_datetime(target["date"], format="%Y-%m-%d").dt.normalize()
+            + pd.to_timedelta(target["hour"], unit="h")
+        )
+
+        # Считаем количество строк таргета в каждом часу.
+        # Повторяющиеся строки не удаляем!
+        hourly_counts = (
+            target.groupby("_dt")["alert"]
+            .sum()
+        )
+
+        # Создаём непрерывную почасовую шкалу
+        start = min(df["_dt"].min(), target["_dt"].min())
+        end = df["_dt"].max()
+
+        all_hours = pd.date_range(
+            start=start,
+            end=end,
+            freq="h"
+        )
+
+        # Часы без атак считаем нулевыми
+        hourly_counts = hourly_counts.reindex(
+            all_hours,
+            fill_value=0
+        )
+
+        # Расчёт количества атак до соответствующего часа
+        previous_counts = hourly_counts.shift(1)
+
+        # Рассчитываем лаги
+        for name, window in self.windows.items():
+
+            rolling_counts = previous_counts.rolling(
+                window=window,
+                min_periods=window
+            ).sum()
+
+            # Для каждой строки ищем значение,
+            # которое старый класс рассчитал бы часом раньше
+            lookup_dt = df["_dt"] 
+
+            df[f"global_alerts_{name}"] = lookup_dt.map(
+                rolling_counts
+            )
+
+        df = df.drop(columns=["_dt"])
+
+        return df
+
+    def add_global_attack_trend(self, df, target):
+        df = df.copy()
+        target = target.copy()
+
+        # В исходном таргете час может называться time
+        if "hour" not in target.columns and "time" in target.columns:
+            target = target.rename(columns={"time": "hour"})
+
+        df["hour"] = pd.to_numeric(df["hour"]).astype(int)
+        target["hour"] = pd.to_numeric(target["hour"]).astype(int)
+
+        # Объединяем дату и час
+        df["_dt"] = (
+            pd.to_datetime(df["date"], format="%Y-%m-%d").dt.normalize()
+            + pd.to_timedelta(df["hour"], unit="h")
+        )
+
+        target["_dt"] = (
+            pd.to_datetime(target["date"], format="%Y-%m-%d").dt.normalize()
+            + pd.to_timedelta(target["hour"], unit="h")
+        )
+
+        # Считаем количество атак по часам
+        hourly_counts = (
+            target.groupby("_dt")["alert"]
+            .sum()
+        )
+
+        # Создаём непрерывную почасовую шкалу
+        start = min(df["_dt"].min(), target["_dt"].min())
+        end = df["_dt"].max()
+
+        all_hours = pd.date_range(
+            start=start,
+            end=end,
+            freq="h"
+        )
+
+        hourly_counts = hourly_counts.reindex(
+            all_hours,
+            fill_value=0
+        )
+
+        # Отодвигаем подсчёт на один час назад
+        previous_counts = hourly_counts.shift(1)
+
+        # Последние 3 завершённых часа
+        recent_counts = previous_counts.rolling(
+            window=self.trend_interval,
+            min_periods=self.trend_interval
+        ).sum()
+
+        # Предыдущие 3 завершённых часа
+        earlier_counts = hourly_counts.shift(
+            self.trend_interval + 1
+        ).rolling(
+            window=self.trend_interval,
+            min_periods=self.trend_interval
+        ).sum()
+
+        # Разница между интервалами
+        trend = recent_counts - earlier_counts
+
+        # Ищем тренд, рассчитанный на час раньше
+        lookup_dt = df["_dt"]
+
+        df["global_attack_trend_3h"] = lookup_dt.map(trend)
+
+        df = df.drop(columns=["_dt"])
+
+        return df
+
+    def output(self, df, target):
+        out = self.add_global_attack_counts(df, target)
+
+        out = self.add_global_attack_trend(out, target)
+
+        return out
+
     
 # if __name__ == "__main__":
 #     data_set_1h = Getting1hDataSet()
