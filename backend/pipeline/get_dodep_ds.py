@@ -1,27 +1,136 @@
+import holidays 
+import os
+import duckdb
+import math
 
 import pandas as pd
-import numpy as np
+import numpy as np 
 import importlib.util
+
+from astral import Observer
+from astral.sun import sun
+from geopy.distance import geodesic
+from datetime import datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
+from skyfield.api import load, load_file
+from skyfield import almanac
+from openai import OpenAI
+from dotenv import load_dotenv
+from telethon import TelegramClient
+from pyproj import Geod
+from collections import defaultdict
+
+STABLE_DATA_DIR = Path(__file__).resolve().parents[1] / "!stabledata"
+HORISON = 20
+
+DB_PATH = Path(__file__).resolve().parents[2] / "!DB" / "DataBase.duckdb"
+con = duckdb.connect(str(DB_PATH), read_only=True)
+try:
+    last_database_hour = con.execute("""
+        SELECT MAX(CAST(date AS TIMESTAMP) + hour * INTERVAL '1 hour')
+        FROM actual
+    """).fetchone()[0]
+finally:
+    con.close()
+
+if last_database_hour is None:
+    raise ValueError("Таблица actual в DataBase не содержит данных")
+
+start = (last_database_hour + timedelta(hours=1)).replace(
+    tzinfo=ZoneInfo("Europe/Moscow")
+)
+end = datetime.now(ZoneInfo("Europe/Moscow")).replace(
+    minute=0, second=0, microsecond=0
+) - timedelta(hours=1)
 
 
-# Загружаем исходный класс Миши
-source = Path(__file__).with_name("!_get_input_ds.py")
+class GetDodepDS:
+    def __init__(self):
+         pass
 
-spec = importlib.util.spec_from_file_location("input_ds", source)
+    def main(self):
+        OUTPUT = None
+
+        # TARGET = GettingTargetVariable()
+        # table_of_target = TARGET.output()
+        # self.print_message("0/8 - TARGET")
+
+        WEATHER_FEATURES = WeatherBackfill()
+        table_of_weather_features = WEATHER_FEATURES.output()
+        self.print_message("3/8 - table_of_weather_features")
+        
+        # GEO_SPACE_FEATURES = GettingGeoSpaceValue()
+        # distance_corridor = 650.0
+        # width_corridor = 700.0
+        # table_of_geo_space_features = GEO_SPACE_FEATURES.output(table_of_target, distance_corridor, width_corridor)
+        # self.print_message("8/8 - table_of_global_atack_features")
+
+        return table_of_weather_features
+
+    def print_message(self, message):
+        print("="*45)
+        print(message)
+        print("="*45)
+        print()
+
+    def add_target_to_features(
+            self, table_of_features, target, gap_hours=3, horizon_hours=HORISON
+        ):
+            if horizon_hours < 1:
+                raise ValueError("horizon_hours must be at least 1")
+            target_column = f"will_start_next_{horizon_hours}h"
+    
+            features = self.normalize_keys(table_of_features)
+            features["_label_dt"] = (
+                pd.to_datetime(features["date"])
+                + pd.to_timedelta(features["hour"], unit="h")
+            )
+            target_keys = self.normalize_keys(
+                target[["region", "date", "hour"]]
+            ).drop_duplicates()
+    
+            target_events = target_keys.assign(
+                dt=pd.to_datetime(target_keys["date"])
+                + pd.to_timedelta(target_keys["hour"], unit="h")
+            )
+            starts = self.identify_attack_starts(
+                target_events[["region", "dt"]], gap_hours=gap_hours
+            )
+            starts = starts.loc[starts["is_start_event"].eq(1), ["region", "dt"]]
+            label_rows = [
+                starts.assign(dt=starts["dt"] - pd.Timedelta(hours=hours_before))
+                for hours_before in range(1, horizon_hours + 1)
+            ]
+            start_labels = pd.concat(label_rows, ignore_index=True).drop_duplicates()
+            start_labels[target_column] = 1
+            start_labels["date"] = start_labels["dt"].dt.strftime("%Y-%m-%d")
+            start_labels["hour"] = start_labels["dt"].dt.hour.astype("int64")
+    
+            features = features.merge(
+                start_labels[["region", "date", "hour", target_column]],
+                on=["region", "date", "hour"],
+                how="left",
+                validate="one_to_one",
+            )
+            features[target_column] = features[target_column].fillna(0)
+            label_cutoff = features["_label_dt"].max() - pd.Timedelta(hours=horizon_hours)
+            features.loc[
+                features["_label_dt"] > label_cutoff, target_column
+            ] = np.nan
+            return features.drop(columns="_label_dt")
+
+####
+
+spec = importlib.util.spec_from_file_location("input_ds", Path(__file__).with_name("!_get_input_ds.py"))
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 
 GettingWeatherRate = module.GettingWeatherRate
 
-
 class WeatherBackfill(GettingWeatherRate):
 
-    def output(self, start_date, end_date, regions=None):
-
-        start = pd.Timestamp(start_date)
-        end = pd.Timestamp(end_date)
-
+    def output(self, regions=None):
         if start > end:
             raise ValueError("Дата начала позже даты окончания")
 
@@ -32,41 +141,18 @@ class WeatherBackfill(GettingWeatherRate):
         # а исходные метки сохраняем в UTC
         api_start = start.strftime("%Y-%m-%d")
         api_end = end.strftime("%Y-%m-%d")
+        start_utc = pd.Timestamp(start).tz_convert("UTC").tz_localize(None)
+        end_utc = pd.Timestamp(end).tz_convert("UTC").tz_localize(None)
         regions_to_process = (
             self.regions if regions is None
             else {name: self.regions[name] for name in regions}
         )
 
-        checkpoint_path = (
-            module.STABLE_DATA_DIR / "!WEATHER_BACKFILL_PROGRESS_744.csv"
-        )
-
         all_regions_frames = []
-        completed_regions = set()
-
-        if checkpoint_path.exists():
-            previous = pd.read_csv(checkpoint_path)
-
-            if not previous.empty:
-                counts = previous.groupby("region").size()
-                completed_regions = set(
-                    counts[counts == 744].index
-                )
-
-                previous = previous[
-                    previous["region"].isin(completed_regions)
-                ]
-
-                all_regions_frames.append(previous)
-
-            print(f"Уже загружено регионов: {len(completed_regions)}")
-
+        count = 1 
         for region, points in regions_to_process.items():
-            if region in completed_regions:
-                print(f"Пропускаем готовый регион: {region}")
-                continue
+            print(f'{count}/{len(regions_to_process)}')
             print(f"\nОбрабатываем регион: {region}")
-
             point_frames = []
 
             for i, (latitude, longitude) in enumerate(points):
@@ -203,11 +289,10 @@ class WeatherBackfill(GettingWeatherRate):
                 )
 
                 frame = frame[
-                    frame["_datetime"].between(start, end)
+                    frame["_datetime"].between(start_utc, end_utc)
                 ].drop(columns="_datetime")
 
                 point_frames.append(frame)
-
             # Объединяем три точки региона
             region_data = point_frames[0]
 
@@ -221,21 +306,7 @@ class WeatherBackfill(GettingWeatherRate):
                 )
 
             all_regions_frames.append(region_data)
- # Сохраняем промежуточный результат после каждого региона
-            checkpoint_path = (
-                module.STABLE_DATA_DIR / "!WEATHER_BACKFILL_PROGRESS_744.csv"
-            )
-
-            pd.concat(
-                all_regions_frames,
-                ignore_index=True
-            ).to_csv(
-                checkpoint_path,
-                index=False,
-                encoding="utf-8-sig"
-            )
-
-            print(f"Промежуточный результат сохранён: {region}")
+            count += 1
         print(
             f"{region}: готово, "
             f"{len(region_data)} временных строк"
@@ -257,142 +328,8 @@ class WeatherBackfill(GettingWeatherRate):
         print(result.head())
 
         return result
+###
 
-
-if __name__ == "__main__":
-
-    weather = WeatherBackfill()
-
-
-    result = weather.output(
-    "2026-10-13 21:00",
-    "2026-11-13 20:00",
-)
-
-    # Сохраняем отдельно, не трогая оригинальный CSV
-    output_path = (
-        module.STABLE_DATA_DIR / "!WEATHER_BACKFILL_ALL_744.csv"
-    )
-
-    result.to_csv(output_path, index=False, encoding="utf-8-sig")
-
-    print(f"\nФайл сохранён: {output_path}")
-import holidays 
-import os
-import duckdb
-import math
-
-import pandas as pd
-import numpy as np 
-
-from astral import Observer
-from astral.sun import sun
-from geopy.distance import geodesic
-from datetime import datetime, timedelta
-from pathlib import Path
-from zoneinfo import ZoneInfo
-from skyfield.api import load, load_file
-from skyfield import almanac
-from openai import OpenAI
-from dotenv import load_dotenv
-from telethon import TelegramClient
-from pyproj import Geod
-from collections import defaultdict
-
-STABLE_DATA_DIR = Path(__file__).resolve().parents[1] / "!stabledata"
-HORISON = 20
-
-DB_PATH = Path(__file__).resolve().parents[2] / "!DB" / "DataBase.duckdb"
-con = duckdb.connect(str(DB_PATH), read_only=True)
-try:
-    last_database_hour = con.execute("""
-        SELECT MAX(CAST(date AS TIMESTAMP) + hour * INTERVAL '1 hour')
-        FROM actual
-    """).fetchone()[0]
-finally:
-    con.close()
-
-if last_database_hour is None:
-    raise ValueError("Таблица actual в DataBase не содержит данных")
-
-start = (last_database_hour + timedelta(hours=1)).replace(
-    tzinfo=ZoneInfo("Europe/Moscow")
-)
-end = datetime.now(ZoneInfo("Europe/Moscow")).replace(
-    minute=0, second=0, microsecond=0
-) - timedelta(hours=1)
-
-
-class GetDodepDS:
-    def __init__(self):
-         pass
-
-    def main(self):
-        OUTPUT = None
-
-        TARGET = GettingTargetVariable()
-        table_of_target = TARGET.output()
-        self.print_message("0/8 - TARGET")
-        
-        GEO_SPACE_FEATURES = GettingGeoSpaceValue()
-        distance_corridor = 650.0
-        width_corridor = 700.0
-        table_of_geo_space_features = GEO_SPACE_FEATURES.output(table_of_target, distance_corridor, width_corridor)
-        self.print_message("8/8 - table_of_global_atack_features")
-
-        return table_of_target
-
-    def print_message(self, message):
-        print("="*45)
-        print(message)
-        print("="*45)
-        print()
-
-    def add_target_to_features(
-            self, table_of_features, target, gap_hours=3, horizon_hours=HORISON
-        ):
-            if horizon_hours < 1:
-                raise ValueError("horizon_hours must be at least 1")
-            target_column = f"will_start_next_{horizon_hours}h"
-    
-            features = self.normalize_keys(table_of_features)
-            features["_label_dt"] = (
-                pd.to_datetime(features["date"])
-                + pd.to_timedelta(features["hour"], unit="h")
-            )
-            target_keys = self.normalize_keys(
-                target[["region", "date", "hour"]]
-            ).drop_duplicates()
-    
-            target_events = target_keys.assign(
-                dt=pd.to_datetime(target_keys["date"])
-                + pd.to_timedelta(target_keys["hour"], unit="h")
-            )
-            starts = self.identify_attack_starts(
-                target_events[["region", "dt"]], gap_hours=gap_hours
-            )
-            starts = starts.loc[starts["is_start_event"].eq(1), ["region", "dt"]]
-            label_rows = [
-                starts.assign(dt=starts["dt"] - pd.Timedelta(hours=hours_before))
-                for hours_before in range(1, horizon_hours + 1)
-            ]
-            start_labels = pd.concat(label_rows, ignore_index=True).drop_duplicates()
-            start_labels[target_column] = 1
-            start_labels["date"] = start_labels["dt"].dt.strftime("%Y-%m-%d")
-            start_labels["hour"] = start_labels["dt"].dt.hour.astype("int64")
-    
-            features = features.merge(
-                start_labels[["region", "date", "hour", target_column]],
-                on=["region", "date", "hour"],
-                how="left",
-                validate="one_to_one",
-            )
-            features[target_column] = features[target_column].fillna(0)
-            label_cutoff = features["_label_dt"].max() - pd.Timedelta(hours=horizon_hours)
-            features.loc[
-                features["_label_dt"] > label_cutoff, target_column
-            ] = np.nan
-            return features.drop(columns="_label_dt")
 
 class GettingTargetVariable:
     def __init__(self):
@@ -1410,4 +1347,4 @@ class GettingGeoSpaceValue:
 if __name__ == "__main__":
     data_set_dodep = GetDodepDS()
     OUTPUT = data_set_dodep.main()
-    print(OUTPUT)
+    print(OUTPUT.sample())
