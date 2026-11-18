@@ -2,18 +2,17 @@ import holidays
 import os
 import duckdb
 import math
+import importlib.util
 
 import pandas as pd
 import numpy as np 
-import importlib.util
 
 from astral import Observer
 from astral.sun import sun
 from geopy.distance import geodesic
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
-from skyfield.api import load, load_file
 from skyfield import almanac
 from openai import OpenAI
 from dotenv import load_dotenv
@@ -21,58 +20,438 @@ from telethon import TelegramClient
 from pyproj import Geod
 from collections import defaultdict
 
+
+# Загружаем исходный класс Миши
+source = Path(__file__).with_name("!_get_input_ds.py")
+spec = importlib.util.spec_from_file_location("input_ds", source)
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+GettingWeatherRate = module.GettingWeatherRate
+GettingLunarIllumination = module.GettingLunarIllumination
+
 STABLE_DATA_DIR = Path(__file__).resolve().parents[1] / "!stabledata"
 HORISON = 20
 
 DB_PATH = Path(__file__).resolve().parents[2] / "!DB" / "DataBase.duckdb"
-con = duckdb.connect(str(DB_PATH), read_only=True)
-try:
-    last_database_hour = con.execute("""
-        SELECT MAX(CAST(date AS TIMESTAMP) + hour * INTERVAL '1 hour')
-        FROM actual
-    """).fetchone()[0]
-finally:
-    con.close()
+MOSCOW_TZ = ZoneInfo("Europe/Moscow")
 
-if last_database_hour is None:
-    raise ValueError("Таблица actual в DataBase не содержит данных")
 
-start = (last_database_hour + timedelta(hours=1)).replace(
-    tzinfo=ZoneInfo("Europe/Moscow")
-)
-end = datetime.now(ZoneInfo("Europe/Moscow")).replace(
-    minute=0, second=0, microsecond=0
-) - timedelta(hours=1)
+def _get_default_period(db_path=DB_PATH):
+    with duckdb.connect(str(db_path), read_only=True) as con:
+        last_database_hour = con.execute("""
+            SELECT MAX(CAST(date AS TIMESTAMP) + hour * INTERVAL '1 hour')
+            FROM actual
+        """).fetchone()[0]
+
+    if last_database_hour is None:
+        raise ValueError("Таблица actual в DataBase не содержит данных")
+
+    if last_database_hour.tzinfo is None:
+        last_database_hour = last_database_hour.replace(tzinfo=MOSCOW_TZ)
+    else:
+        last_database_hour = last_database_hour.astimezone(MOSCOW_TZ)
+
+    period_start = last_database_hour + timedelta(hours=1)
+    period_end = datetime.now(MOSCOW_TZ).replace(
+        minute=0, second=0, microsecond=0
+    )
+    return period_start, period_end
+
+
+def _as_moscow_hour(value):
+    timestamp = pd.Timestamp(value)
+    if timestamp.tzinfo is not None:
+        timestamp = timestamp.tz_convert(MOSCOW_TZ).tz_localize(None)
+    return timestamp.floor("h")
+
+
+def _append_actual_rows(frame, db_path=DB_PATH):
+    keys = ["region", "date", "hour"]
+    missing_keys = set(keys) - set(frame.columns)
+    if missing_keys:
+        raise ValueError(
+            f"В добавляемой таблице отсутствуют ключи: {sorted(missing_keys)}"
+        )
+    if frame.empty:
+        raise ValueError("Нельзя добавить пустую таблицу в actual")
+
+    output = frame.copy()
+    if output.duplicated(keys).any():
+        raise ValueError(
+            "В добавляемой таблице повторяются ключи region/date/hour"
+        )
+    output["exp_time_weight"] = 1.0
+
+    database_path = Path(db_path)
+    if not database_path.exists():
+        raise FileNotFoundError(f"База данных не найдена: {database_path}")
+
+    connection = duckdb.connect(str(database_path))
+    transaction_active = False
+    registered = False
+    try:
+        connection.execute("BEGIN TRANSACTION")
+        transaction_active = True
+
+        table_exists = connection.execute(
+            """
+            SELECT 1
+            FROM information_schema.tables
+            WHERE table_schema = 'main' AND table_name = 'actual'
+            """
+        ).fetchone()
+
+        if table_exists is None:
+            connection.register("incoming_actual", output)
+            registered = True
+            connection.execute(
+                "CREATE TABLE actual AS SELECT * FROM incoming_actual"
+            )
+        else:
+            existing_columns = [
+                row[1]
+                for row in connection.execute(
+                    "PRAGMA table_info('actual')"
+                ).fetchall()
+            ]
+            if "exp_time_weight" not in existing_columns:
+                connection.execute(
+                    "ALTER TABLE actual "
+                    "ADD COLUMN exp_time_weight DOUBLE"
+                )
+                existing_columns.append("exp_time_weight")
+
+            missing_columns = set(existing_columns) - set(output.columns)
+            extra_columns = set(output.columns) - set(existing_columns)
+            if missing_columns or extra_columns:
+                raise ValueError(
+                    "Схема новой таблицы не совпадает с actual: "
+                    f"отсутствуют в новой таблице {sorted(missing_columns)}, "
+                    f"лишние в новой таблице {sorted(extra_columns)}"
+                )
+
+            output = output[existing_columns]
+            connection.register("incoming_actual", output)
+            registered = True
+            connection.execute(
+                """
+                DELETE FROM actual AS stored
+                USING incoming_actual AS incoming
+                WHERE stored.region = incoming.region
+                    AND CAST(stored.date AS DATE)
+                        = CAST(incoming.date AS DATE)
+                    AND CAST(stored.hour AS BIGINT)
+                        = CAST(incoming.hour AS BIGINT)
+                """
+            )
+            quoted_columns = ", ".join(
+                '"' + column.replace('"', '""') + '"'
+                for column in existing_columns
+            )
+            connection.execute(
+                f"INSERT INTO actual ({quoted_columns}) "
+                f"SELECT {quoted_columns} FROM incoming_actual"
+            )
+
+        reference_time = connection.execute(
+            """
+            SELECT MAX(
+                CAST(date AS TIMESTAMP)
+                + CAST(hour AS BIGINT) * INTERVAL '1 hour'
+            )
+            FROM actual
+            """
+        ).fetchone()[0]
+        if reference_time is None:
+            raise ValueError("В actual нет временных меток для весов")
+
+        connection.execute(
+            """
+            UPDATE actual
+            SET exp_time_weight = POWER(
+                0.5,
+                DATE_DIFF(
+                    'microseconds',
+                    CAST(date AS TIMESTAMP)
+                        + CAST(hour AS BIGINT) * INTERVAL '1 hour',
+                    ?
+                ) / 31536000000000.0
+            )
+            """,
+            [reference_time],
+        )
+        connection.execute("COMMIT")
+        transaction_active = False
+    except Exception:
+        if transaction_active:
+            connection.execute("ROLLBACK")
+        raise
+    finally:
+        if registered:
+            connection.unregister("incoming_actual")
+        connection.close()
+
+    output_datetimes = (
+        pd.to_datetime(output["date"])
+        + pd.to_timedelta(output["hour"], unit="h")
+    )
+    age_days = (
+        pd.Timestamp(reference_time) - output_datetimes
+    ).dt.total_seconds() / (24 * 60 * 60)
+    output["exp_time_weight"] = 0.5 ** (age_days / 365)
+    return output
+
+
+def _as_moscow_aware(value):
+    timestamp = pd.Timestamp(value)
+    if timestamp.tzinfo is None:
+        return timestamp.tz_localize(MOSCOW_TZ)
+    return timestamp.tz_convert(MOSCOW_TZ)
+
+
+def _normalize_keys(frame):
+    missing = {"region", "date", "hour"} - set(frame.columns)
+    if missing:
+        raise ValueError(
+            f"В таблице отсутствуют ключевые колонки: {sorted(missing)}"
+        )
+
+    result = frame.copy()
+    result["region"] = result["region"].astype("string").str.strip()
+    result["date"] = pd.to_datetime(result["date"]).dt.strftime("%Y-%m-%d")
+    result["hour"] = pd.to_numeric(result["hour"], errors="raise").astype("int64")
+    if not result["hour"].between(0, 23).all():
+        raise ValueError("Часы в ключах должны быть в диапазоне от 0 до 23")
+    return result
+
+
+def _load_actual_events(start_date, history_hours, db_path=DB_PATH, regions=None):
+    start = _as_moscow_hour(start_date)
+    history_start = start - pd.Timedelta(hours=history_hours)
+    with duckdb.connect(str(db_path), read_only=True) as con:
+        events = con.execute(
+            """
+            SELECT DISTINCT
+                region,
+                CAST(date AS DATE) AS date,
+                CAST(hour AS BIGINT) AS hour
+            FROM actual
+            WHERE
+                region IS NOT NULL
+                AND COALESCE(alert, 0) > 0
+                AND CAST(date AS TIMESTAMP)
+                    + CAST(hour AS BIGINT) * INTERVAL '1 hour' >= ?
+                AND CAST(date AS TIMESTAMP)
+                    + CAST(hour AS BIGINT) * INTERVAL '1 hour' < ?
+            """,
+            [
+                history_start.to_pydatetime(),
+                start.to_pydatetime(),
+            ],
+        ).df()
+
+    events = _normalize_keys(events)
+    if regions is not None:
+        events = events[events["region"].isin(regions)]
+    return events, history_start
 
 
 class GetDodepDS:
-    def __init__(self):
-         pass
+    keys = ["region", "date", "hour"]
 
     def main(self):
-        OUTPUT = None
+        start, end = _get_default_period()
+        start_local = _as_moscow_hour(start)
+        end_local = _as_moscow_hour(end)
 
-        # TARGET = GettingTargetVariable()
-        # table_of_target = TARGET.output()
-        # self.print_message("0/8 - TARGET")
+        if start_local >= end_local:
+            raise ValueError(
+                f"Нет завершённых часов для додепа: {start_local} — {end_local}"
+            )
+
+
+        TARGET = GettingTargetVariable()
+        table_of_target = TARGET.output(
+            start_date=start_local,
+            end_exclusive=end_local,
+        )
+        if (
+            "hour" not in table_of_target.columns
+            and "time" in table_of_target.columns
+        ):
+            table_of_target = table_of_target.rename(columns={"time": "hour"})
+        table_of_target = _normalize_keys(
+            table_of_target[["region", "date", "hour"]]
+        ).drop_duplicates(self.keys)
+        self.print_message("0/8 - TARGET")
+
+
+        LUNAR = LunarIlluminationBackfill(module)
+        table_of_lunar = LUNAR.output(
+            start_date=start_local,
+            end_exclusive=end_local,
+        )
+        regions = table_of_lunar["region"].drop_duplicates().tolist()
+        self.print_message("1/8 - table_of_lunar")
+
+        STRATEGIC_FEATURES = GettingStrategicValue()
+        table_of_strategic_features = STRATEGIC_FEATURES.output(
+            start_date=start_local,
+            end_exclusive=end_local,
+            regions=regions,
+        )
+        self.print_message("2/8 - table_of_strategic_features")
+
 
         WEATHER_FEATURES = WeatherBackfill()
-        table_of_weather_features = WEATHER_FEATURES.output()
+        table_of_weather_features = WEATHER_FEATURES.output(
+            start_date=start_local,
+            end_exclusive=end_local,
+            regions=regions,
+        )
         self.print_message("3/8 - table_of_weather_features")
-        
-        # GEO_SPACE_FEATURES = GettingGeoSpaceValue()
-        # distance_corridor = 650.0
-        # width_corridor = 700.0
-        # table_of_geo_space_features = GEO_SPACE_FEATURES.output(table_of_target, distance_corridor, width_corridor)
-        # self.print_message("8/8 - table_of_global_atack_features")
 
-        return table_of_weather_features
+
+        TIME_FEATURES = GettingTimeFeatures()
+        table_of_time_features = TIME_FEATURES.output(
+            start_date=start_local,
+            end_exclusive=end_local,
+            regions=regions,
+        )
+        self.print_message("4/8 - table_of_time_features")
+
+
+        HISTORICAL_FEATURES = GettingHistoricalStats()
+        table_of_historical_features = HISTORICAL_FEATURES.output(
+            table_of_target,
+            start_date=start_local,
+            end_exclusive=end_local,
+            regions=regions,
+        )
+        self.print_message("5/8 - table_of_historical_features")
+
+
+        GLOBAL_ATTACK_LAGS = GlobalAttackLagsBackfill()
+        table_of_global_attack_lags = GLOBAL_ATTACK_LAGS.output(
+            table_of_target,
+            start_date=start_local,
+            end_exclusive=end_local,
+            regions=regions,
+        )
+        self.print_message("6/8 - table_of_global_attack_lags")
+
+
+        NEIGHBORS_FEATURES = GettingNeighborsValues()
+        table_of_neighbor_features = NEIGHBORS_FEATURES.output(
+            table_of_target,
+            start_date=start_local,
+            end_exclusive=end_local,
+            regions=regions,
+        )
+        self.print_message("7/8 - table_of_neighbor_features")
+
+
+        GEO_SPACE_FEATURES = GettingGeoSpaceValue()
+        table_of_geo_space_features = GEO_SPACE_FEATURES.output(
+            table_of_target,
+            650.0,
+            700.0,
+            start_date=start_local,
+            end_exclusive=end_local,
+            regions=regions,
+        )
+        self.print_message("8/8 - table_of_geo_space_features")
+
+
+        tables = [
+            ("strategic features", table_of_strategic_features),
+            ("time features", table_of_time_features),
+            ("historical features", table_of_historical_features),
+            ("neighbor features", table_of_neighbor_features),
+            ("weather", table_of_weather_features),
+            ("global attack lags", table_of_global_attack_lags),
+            ("geo space", table_of_geo_space_features),
+        ]
+        output = self._merge_tables(table_of_lunar, tables)
+
+        target_keys = self._validate_table(
+            table_of_target,
+            "target",
+        )[self.keys].drop_duplicates()
+        target_keys["alert"] = 1
+        output = output.merge(
+            target_keys,
+            on=self.keys,
+            how="left",
+            validate="one_to_one",
+        )
+        output["alert"] = output["alert"].fillna(0).astype("int8")
+
+        return self.add_target_to_features(output, table_of_target)
+
+    def _merge_tables(self, base, tables):
+        output = self._validate_table(base, "lunar")
+        for name, table in tables:
+            table = self._validate_table(table, name)
+            overlapping = (
+                set(output.columns) & set(table.columns) - set(self.keys)
+            )
+            if overlapping:
+                raise ValueError(
+                    f"Повторяющиеся признаки в таблице {name}: "
+                    f"{sorted(overlapping)}"
+                )
+
+            merged = output.merge(
+                table,
+                on=self.keys,
+                how="outer",
+                validate="one_to_one",
+                indicator=True,
+            )
+            missing_rows = int(merged["_merge"].eq("left_only").sum())
+            extra_rows = int(merged["_merge"].eq("right_only").sum())
+            if missing_rows or extra_rows:
+                raise ValueError(
+                    f"Ключи таблицы {name} не совпадают с базовой: "
+                    f"отсутствуют {missing_rows}, лишние {extra_rows}"
+                )
+            output = merged.drop(columns="_merge")
+
+        return output
+
+    def _validate_table(self, frame, name):
+        table = _normalize_keys(frame)
+        if table.duplicated(self.keys).any():
+            raise ValueError(
+                f"В таблице {name} повторяются ключи "
+                "(region, date, hour)"
+            )
+        return table
+
+    def normalize_keys(self, frame):
+        return _normalize_keys(frame)
 
     def print_message(self, message):
         print("="*45)
         print(message)
         print("="*45)
         print()
+
+    def identify_attack_starts(self, events_df, gap_hours=2):
+        events = events_df.copy()
+        events["dt"] = pd.to_datetime(events["dt"])
+        events = events.drop_duplicates(["region", "dt"])
+        events = events.sort_values(["region", "dt"])
+        events["_previous_dt"] = events.groupby("region")["dt"].shift(1)
+        gap_hours_between_events = (
+            events["dt"] - events["_previous_dt"]
+        ).dt.total_seconds() / 3600
+        events["is_start_event"] = (
+            events["_previous_dt"].isna()
+            | gap_hours_between_events.gt(gap_hours)
+        ).astype("int8")
+        return events.drop(columns=["_previous_dt"])
 
     def add_target_to_features(
             self, table_of_features, target, gap_hours=3, horizon_hours=HORISON
@@ -119,217 +498,6 @@ class GetDodepDS:
                 features["_label_dt"] > label_cutoff, target_column
             ] = np.nan
             return features.drop(columns="_label_dt")
-
-####
-
-spec = importlib.util.spec_from_file_location("input_ds", Path(__file__).with_name("!_get_input_ds.py"))
-module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(module)
-
-GettingWeatherRate = module.GettingWeatherRate
-
-class WeatherBackfill(GettingWeatherRate):
-
-    def output(self, regions=None):
-        if start > end:
-            raise ValueError("Дата начала позже даты окончания")
-
-        print(f"Начало додепа: {start}")
-        print(f"Конец додепа: {end}")
-
-        # API работает по московским календарным датам,
-        # а исходные метки сохраняем в UTC
-        api_start = start.strftime("%Y-%m-%d")
-        api_end = end.strftime("%Y-%m-%d")
-        start_utc = pd.Timestamp(start).tz_convert("UTC").tz_localize(None)
-        end_utc = pd.Timestamp(end).tz_convert("UTC").tz_localize(None)
-        regions_to_process = (
-            self.regions if regions is None
-            else {name: self.regions[name] for name in regions}
-        )
-
-        all_regions_frames = []
-        count = 1 
-        for region, points in regions_to_process.items():
-            print(f'{count}/{len(regions_to_process)}')
-            print(f"\nОбрабатываем регион: {region}")
-            point_frames = []
-
-            for i, (latitude, longitude) in enumerate(points):
-
-                print(f"Точка {i + 1}/3")
-
-                params_1 = {
-                    "latitude": latitude,
-                    "longitude": longitude,
-                    "start_date": api_start,
-                    "end_date": api_end,
-                    "hourly": [
-                        "temperature_2m",
-                        "relative_humidity_2m",
-                        "surface_pressure",
-                        "cloud_cover",
-                        "precipitation",
-                        "rain",
-                        "snowfall",
-                        "weather_code",
-                        "wind_speed_10m",
-                        "wind_direction_10m",
-                        "wind_speed_100m",
-                        "wind_direction_100m",
-                    ],
-                    "timezone": "Europe/Moscow",
-                    "wind_speed_unit": "ms",
-                }
-
-                params_2 = {
-                    "latitude": latitude,
-                    "longitude": longitude,
-                    "start_date": api_start,
-                    "end_date": api_end,
-                    "hourly": [
-                        "wind_speed_950hPa",
-                        "wind_direction_950hPa",
-                        "geopotential_height_950hPa",
-                        "wind_speed_900hPa",
-                        "wind_direction_900hPa",
-                        "geopotential_height_900hPa",
-                    ],
-                    "wind_speed_unit": "ms",
-                    "timezone": "Europe/Moscow",
-                    "models": "gfs_seamless",
-                }
-
-                response_1 = self._fetch_hourly(
-                    "https://archive-api.open-meteo.com/v1/archive",
-                    params_1,
-                    "WeatherBackfill",
-                )
-
-                response_2_values = self._fetch_hourly_values(
-                    "https://historical-forecast-api.open-meteo.com/v1/forecast",
-                    params_2,
-                    "WeatherBackfill",
-                )
-
-                # Исходные временные метки в UTC
-                values = [
-                    response_1.Variables(j).ValuesAsNumpy()
-                    for j in range(12)
-                ]
-
-                times = pd.date_range(
-                    start=pd.to_datetime(
-                        response_1.Time(), unit="s", utc=True
-                    ),
-                    periods=len(values[0]),
-                    freq=pd.Timedelta(
-                        seconds=response_1.Interval()
-                    ),
-                ).tz_localize(None)
-
-                if any(len(v) != len(times) for v in values):
-                    raise ValueError(
-                        f"Несовпадение длины данных: {region}, точка {i + 1}"
-                    )
-
-                if any(len(v) != len(times) for v in response_2_values):
-                    raise ValueError(
-                        f"Несовпадение данных второго API: {region}"
-                    )
-
-                frame = pd.DataFrame({
-                    "region": region,
-                    "date": times.strftime("%Y-%m-%d"),
-                    "hour": times.hour,
-
-                    f"temperature_{i + 1}": values[0],
-                    f"humidity_{i + 1}": values[1],
-                    f"pressure_{i + 1}": values[2],
-                    f"cloud_cover_{i + 1}": values[3],
-                    f"precipitation_{i + 1}": values[4],
-                    f"rain_{i + 1}": values[5],
-                    f"snowfall_{i + 1}": values[6],
-                    f"weather_code_{i + 1}": values[7],
-
-                    f"wind_speed_10m_{i + 1}": values[8],
-                    f"wind_dir_10m_{i + 1}_cos":
-                        np.cos(np.deg2rad(values[9])),
-                    f"wind_dir_10m_{i + 1}_sin":
-                        np.sin(np.deg2rad(values[9])),
-
-                    f"wind_speed_100m_{i + 1}": values[10],
-                    f"wind_dir_100m_{i + 1}_cos":
-                        np.cos(np.deg2rad(values[11])),
-                    f"wind_dir_100m_{i + 1}_sin":
-                        np.sin(np.deg2rad(values[11])),
-
-                    f"wind_speed_500m_{i + 1}": response_2_values[0],
-                    f"wind_direction_500m_{i + 1}_cos":
-                        np.cos(np.deg2rad(response_2_values[1])),
-                    f"wind_direction_500m_{i + 1}_sin":
-                        np.sin(np.deg2rad(response_2_values[1])),
-
-                    f"geopotential_height_950hPa_{i + 1}":
-                        response_2_values[2],
-                    f"wind_speed_1000m_{i + 1}":
-                        response_2_values[3],
-                    f"wind_direction_1000m_{i + 1}_cos":
-                        np.cos(np.deg2rad(response_2_values[4])),
-                    f"wind_direction_1000m_{i + 1}_sin":
-                        np.sin(np.deg2rad(response_2_values[4])),
-
-                    f"geopotential_height_900hPa_{i + 1}":
-                        response_2_values[5],
-                })
-
-                # Оставляем только нужный интервал
-                frame["_datetime"] = pd.to_datetime(frame["date"]) + pd.to_timedelta(
-                    frame["hour"], unit="h"
-                )
-
-                frame = frame[
-                    frame["_datetime"].between(start_utc, end_utc)
-                ].drop(columns="_datetime")
-
-                point_frames.append(frame)
-            # Объединяем три точки региона
-            region_data = point_frames[0]
-
-            for point_frame in point_frames[1:]:
-                region_data = pd.merge(
-                    region_data,
-                    point_frame,
-                    on=["region", "date", "hour"],
-                    how="inner",
-                    validate="one_to_one",
-                )
-
-            all_regions_frames.append(region_data)
-            count += 1
-        print(
-            f"{region}: готово, "
-            f"{len(region_data)} временных строк"
-        )
-
-        result = pd.concat(
-            all_regions_frames,
-            ignore_index=True
-        )
-
-        result = result.sort_values(
-            ["region", "date", "hour"]
-        ).reset_index(drop=True)
-
-        print("\nДОДЕП ЗАВЕРШЁН")
-        print("Размер таблицы:", result.shape)
-        print("Количество регионов:", result["region"].nunique())
-        print("Первые строки:")
-        print(result.head())
-
-        return result
-###
-
 
 class GettingTargetVariable:
     def __init__(self):
@@ -557,27 +725,37 @@ class GettingTargetVariable:
 
         return response.choices[0].message.content
             
-    def get_chunks(self):
-    
-        now = end
-        start_time = start
+    def get_chunks(self, start_date=None, end_exclusive=None):
+        if start_date is None or end_exclusive is None:
+            default_start, default_end = _get_default_period()
+        else:
+            default_start, default_end = None, None
+
+        start_time = _as_moscow_aware(
+            default_start if start_date is None else start_date
+        ).to_pydatetime()
+        now = _as_moscow_aware(
+            default_end if end_exclusive is None else end_exclusive
+        ).to_pydatetime()
+        if start_time >= now:
+            raise ValueError("Начало периода таргета должно быть раньше конца")
         
         all_messages = []
         chunks = []
 
-        print(f"target - > {start}")
+        print(f"target - > {start_time}")
         with TelegramClient(
             str(STABLE_DATA_DIR / "session_tg"),
             self.api_id_tg,
             self.api_hash_tg,
         ) as client:
-            # Получить сообщения за последний час
+            # Получить сообщения только внутри выбранного интервала.
             for message in client.iter_messages('radarrussiia', offset_date=now):
                 message_time = message.date.astimezone(ZoneInfo("Europe/Moscow"))
                 print(message_time)
                 if message_time < start_time:
                     break
-                if message_time > now:
+                if message_time >= now:
                     continue
                 
                 time = message_time.strftime("|%Y-%m-%d %H:%M:%S|")
@@ -609,8 +787,11 @@ class GettingTargetVariable:
 
         return chunks
 
-    def output(self): # Тут просто собирается воедино взаимодействие с локальной нейросетью и разбиение на чанки тг паблика
-        chunks = self.get_chunks()
+    def output(self, start_date=None, end_exclusive=None):
+        chunks = self.get_chunks(
+            start_date=start_date,
+            end_exclusive=end_exclusive,
+        )
         dict_for_table_out = { # Это итоговый DataFrame, который мы хотим в итоге в .csv формат перевести
             "region":[],
             "date":[],
@@ -1120,39 +1301,58 @@ class GettingGeoSpaceValue:
         return False
 
   
-    def first_part(self):
-        regions = ["Республика Адыгея", "Республика Башкортостан", "Республика Бурятия", "Республика Алтай", "Республика Дагестан", "Республика Ингушетия", "Кабардино-Балкарская Республика", "Республика Калмыкия", "Карачаево-Черкесская Республика", "Республика Карелия", "Республика Коми", "Республика Марий Эл", "Республика Мордовия", "Республика Саха (Якутия)", "Республика Северная Осетия – Алания", "Республика Татарстан", "Республика Тыва", "Удмуртская Республика", "Республика Хакасия", "Чеченская Республика", "Чувашская Республика", "Алтайский край", "Краснодарский край", "Красноярский край", "Приморский край", "Ставропольский край", "Хабаровский край", "Амурская область", "Архангельская область", "Астраханская область", "Белгородская область", "Брянская область", "Владимирская область", "Волгоградская область", "Вологодская область", "Воронежская область", "Ивановская область", "Иркутская область", "Калининградская область", "Калужская область", "Камчатский край", "Кемеровская область", "Кировская область", "Костромская область", "Курганская область", "Курская область", "Ленинградская область", "Липецкая область", "Магаданская область", "Московская область", "Мурманская область", "Нижегородская область", "Новгородская область", "Новосибирская область", "Омская область", "Оренбургская область", "Орловская область", "Пензенская область", "Пермский край", "Псковская область", "Ростовская область", "Рязанская область", "Самарская область", "Саратовская область", "Сахалинская область", "Свердловская область", "Смоленская область", "Тамбовская область", "Тверская область", "Томская область", "Тульская область", "Тюменская область", "Ульяновская область", "Челябинская область", "Забайкальский край", "Ярославская область", "Москва", "Санкт-Петербург", "Еврейская автономная область", "Ненецкий автономный округ", "Ханты-Мансийский автономный округ – Югра", "Чукотский автономный округ", "Ямало-Ненецкий автономный округ"]
-        f = open(STABLE_DATA_DIR / "terrain_binary_ru.csv", encoding="utf-8-sig")
+    def first_part(
+        self,
+        start_date=None,
+        end_exclusive=None,
+        regions=None,
+    ):
+        if start_date is None or end_exclusive is None:
+            default_start, default_end = _get_default_period()
+        else:
+            default_start, default_end = None, None
+        start_time = _as_moscow_hour(
+            default_start if start_date is None else start_date
+        )
+        end_time = _as_moscow_hour(
+            default_end if end_exclusive is None else end_exclusive
+        )
+        if start_time >= end_time:
+            raise ValueError("Начало периода должно быть раньше конца периода")
 
+        regions = list(self.coords_of_regions) if regions is None else list(regions)
         region_nature_types = {}
-        for l in f.readlines()[1:]:
-            cur_info = l.split(',')
-            region_nature_types[cur_info[0]] = list(map(int, cur_info[1:]))
+        with open(
+            STABLE_DATA_DIR / "terrain_binary_ru.csv",
+            encoding="utf-8-sig",
+        ) as terrain_file:
+            for line in terrain_file.readlines()[1:]:
+                cur_info = line.strip().split(",")
+                region_nature_types[cur_info[0]] = list(
+                    map(int, cur_info[1:])
+                )
+
+        moscow_times = pd.date_range(
+            start=start_time,
+            end=end_time,
+            freq="h",
+            inclusive="left",
+        )
+        if not regions:
+            raise ValueError("Для географических признаков не заданы регионы")
 
         table_first_part_out = []
-
-        current_time = start
-
-        end_time = end
-
-        moscow_times = []
-
-        while current_time <= end_time:
-            moscow_times.append(current_time)
-            current_time += timedelta(hours=1)
-
         for region in regions:
+            if region not in self.number_of_neighbors:
+                raise ValueError(f"Неизвестный регион для геопризнаков: {region}")
+            if region not in region_nature_types:
+                raise ValueError(
+                    f"В terrain_binary_ru.csv нет данных для региона {region}"
+                )
             table_first_part_out.append(pd.DataFrame({
                 "region": region,
-                "date": [
-                    moment.strftime("%Y-%m-%d")
-                    for moment in moscow_times
-                    ],
-
-                "hour": [
-                    f"{moment.hour:02d}"
-                    for moment in moscow_times
-                ],
+                "date": moscow_times.strftime("%Y-%m-%d"),
+                "hour": moscow_times.hour.astype("int64"),
                 "neighbors": self.number_of_neighbors[region],
                 "mountains": region_nature_types[region][0],
                 "plato": region_nature_types[region][1], 
@@ -1339,12 +1539,1308 @@ class GettingGeoSpaceValue:
         fillin_table = fillin_table.drop(columns=["_dt"])
         return fillin_table 
 
-    def output(self, target, d, w):
-        d1 = self.first_part()
+    def output(
+        self,
+        target,
+        d,
+        w,
+        start_date=None,
+        end_exclusive=None,
+        regions=None,
+    ):
+        d1 = self.first_part(
+            start_date=start_date,
+            end_exclusive=end_exclusive,
+            regions=regions,
+        )
         d2 = self.vector_part(d1, target, d, w)
         return d2
 
+
+class LunarIlluminationBackfill:
+
+    def __init__(self, input_module, db_path=None):
+
+        # Используем исходный класс GettingLunarIllumination
+        self.lunar = input_module.GettingLunarIllumination()
+
+        self.timezone = ZoneInfo("Europe/Moscow")
+
+        self.db_path = (
+            Path(db_path)
+            if db_path is not None
+            else Path(__file__).resolve().parents[2]
+            / "!DB"
+            / "DataBase.duckdb"
+        )
+
+    def _get_regions(self, regions=None):
+
+        if regions is not None:
+            return list(regions)
+
+        with duckdb.connect(
+            str(self.db_path),
+            read_only=True
+        ) as con:
+
+            result = con.execute("""
+                SELECT DISTINCT region
+                FROM actual
+                WHERE region IS NOT NULL
+                ORDER BY region
+            """).fetchall()
+
+        return [row[0] for row in result]
+
+    def output(
+        self,
+        start_date="2026-10-14 00:00:00",
+        end_exclusive=None,
+        regions=None
+    ):
+
+        # Начало периода
+        start = pd.Timestamp(start_date)
+
+        # Конец периода — начало текущего часа по Москве
+        if end_exclusive is None:
+            end_exclusive = (
+                datetime.now(self.timezone)
+                .replace(minute=0, second=0, microsecond=0)
+                .replace(tzinfo=None)
+            )
+
+        end = pd.Timestamp(end_exclusive)
+
+        # Приводим даты к московскому времени без timezone
+        if start.tzinfo is not None:
+            start = (
+                start.tz_convert(self.timezone)
+                .tz_localize(None)
+            )
+
+        if end.tzinfo is not None:
+            end = (
+                end.tz_convert(self.timezone)
+                .tz_localize(None)
+            )
+
+        start = start.floor("h")
+        end = end.floor("h")
+
+        if start >= end:
+            raise ValueError(
+                "Начало периода должно быть раньше конца периода"
+            )
+
+        # Почасовая временная шкала
+        hours = pd.date_range(
+            start=start,
+            end=end,
+            freq="h",
+            inclusive="left"
+        )
+
+        regions_to_process = self._get_regions(regions)
+
+        if not regions_to_process:
+            raise ValueError(
+                "В таблице actual не найдены регионы"
+            )
+
+        print(
+            f"LunarIlluminationBackfill -> "
+            f"{start} — {end}"
+        )
+
+        # Переводим московское время в UTC для Skyfield
+        utc_hours = [
+            moment.to_pydatetime()
+            .replace(tzinfo=self.timezone)
+            .astimezone(timezone.utc)
+            for moment in hours
+        ]
+
+        # Передаём все часы одним массивом
+        t = self.lunar.ts.utc(
+            [moment.year for moment in utc_hours],
+            [moment.month for moment in utc_hours],
+            [moment.day for moment in utc_hours],
+            [moment.hour for moment in utc_hours]
+        )
+
+        # Положение Земли
+        earth_position = self.lunar.earth.at(t)
+
+        # Видимое положение Луны с Земли
+        moon_position = (
+            earth_position
+            .observe(self.lunar.moon)
+            .apparent()
+        )
+
+        # Освещённость Луны
+        lunar_illumination = (
+            moon_position.fraction_illuminated(
+                self.lunar.sun
+            ) * 100
+        )
+
+        # Угол фазы Луны
+        lunar_phase_angle = almanac.moon_phase(
+            self.lunar.eph,
+            t
+        ).degrees
+
+        # Названия фаз — из исходного класса
+        lunar_phase = [
+            self.lunar._get_phase_name(float(angle) % 360)
+            for angle in lunar_phase_angle
+        ]
+
+        # Таблица лунных признаков
+        base = pd.DataFrame({
+
+            "date": hours.strftime("%Y-%m-%d"),
+
+            "hour": hours.hour.astype("int64"),
+
+            "lunar_illumination": [
+                round(float(value), 3)
+                for value in lunar_illumination
+            ],
+
+            "lunar_phase_angle": [
+                round(float(angle) % 360, 3)
+                for angle in lunar_phase_angle
+            ],
+
+            "lunar_phase": lunar_phase
+        })
+
+        # Размножаем значения для каждого региона
+        frames = []
+
+        for index, region in enumerate(
+            regions_to_process,
+            start=1
+        ):
+
+            frame = base.copy()
+            frame.insert(0, "region", region)
+
+            frames.append(frame)
+
+            if index % 10 == 0 or index == len(regions_to_process):
+                print(
+                    f"LunarIlluminationBackfill -> "
+                    f"{index}/{len(regions_to_process)}"
+                )
+
+        result = pd.concat(
+            frames,
+            ignore_index=True
+        )
+
+        result = result.sort_values(
+            ["region", "date", "hour"]
+        ).reset_index(drop=True)
+
+        return result
+
+
+class GlobalAttackLagsBackfill:
+
+    def __init__(self, db_path=None):
+
+        # Прежний набор окон
+        self.windows = {
+            "3h": 3,
+            "6h": 6,
+            "12h": 12,
+            "1d": 24,
+            "2d": 48,
+            "3d": 72,
+            "7d": 168,
+            "30d": 720
+        }
+
+        # Длина интервала для тренда
+        self.trend_interval = 3
+
+        # Максимальная необходимая предыстория
+        self.history_hours = max(
+            self.windows.values()
+        )
+
+        self.timezone = ZoneInfo("Europe/Moscow")
+
+        self.db_path = (
+            Path(db_path)
+            if db_path is not None
+            else Path(__file__).resolve().parents[2]
+            / "!DB"
+            / "DataBase.duckdb"
+        )
+
+    def output(
+        self,
+        target,
+        start_date="2026-10-14 00:00:00",
+        end_exclusive=None,
+        regions=None,
+    ):
+
+        # Начало периода
+        start = pd.Timestamp(start_date)
+
+        # Конец периода — начало текущего часа по Москве
+        if end_exclusive is None:
+            end_exclusive = (
+                datetime.now(self.timezone)
+                .replace(minute=0, second=0, microsecond=0)
+                .replace(tzinfo=None)
+            )
+
+        end = pd.Timestamp(end_exclusive)
+
+        # Приводим даты к московскому времени без timezone
+        if start.tzinfo is not None:
+            start = (
+                start.tz_convert(self.timezone)
+                .tz_localize(None)
+            )
+
+        if end.tzinfo is not None:
+            end = (
+                end.tz_convert(self.timezone)
+                .tz_localize(None)
+            )
+
+        start = start.floor("h")
+        end = end.floor("h")
+
+        if start >= end:
+            raise ValueError(
+                "Начало периода должно быть раньше конца периода"
+            )
+
+        # Начало предыстории для расчёта 720-часового лага
+        history_start = (
+            start - pd.Timedelta(hours=self.history_hours)
+        )
+
+        print(
+            f"GlobalAttackLagsBackfill -> "
+            f"{start} — {end}"
+        )
+
+        print(
+            f"Предыстория -> "
+            f"{history_start} — {start}"
+        )
+
+        target_events = target.copy()
+        if (
+            "hour" not in target_events.columns
+            and "time" in target_events.columns
+        ):
+            target_events = target_events.rename(columns={"time": "hour"})
+        target_events = _normalize_keys(
+            target_events[["region", "date", "hour"]]
+        ).drop_duplicates(["region", "date", "hour"])
+        target_events["_dt"] = (
+            pd.to_datetime(target_events["date"])
+            + pd.to_timedelta(target_events["hour"], unit="h")
+        )
+        target_events = target_events.loc[
+            target_events["_dt"].ge(start)
+            & target_events["_dt"].lt(end)
+        ]
+        target_hourly_counts = (
+            target_events.groupby("_dt").size().astype(float)
+        )
+
+        # Берём из БД только историю до начала додепа.
+        with duckdb.connect(
+            str(self.db_path),
+            read_only=True
+        ) as con:
+
+            hourly = con.execute(
+                """
+                SELECT
+                    CAST(date AS DATE) AS date,
+                    CAST(hour AS BIGINT) AS hour,
+                    SUM(COALESCE(alert, 0)) AS alert
+
+                FROM actual
+
+                WHERE
+                    CAST(date AS TIMESTAMP)
+                    + CAST(hour AS BIGINT) * INTERVAL '1 hour' >= ?
+
+                    AND
+
+                    CAST(date AS TIMESTAMP)
+                    + CAST(hour AS BIGINT) * INTERVAL '1 hour' < ?
+
+                GROUP BY date, hour
+
+                ORDER BY date, hour
+                """,
+                [
+                    history_start.to_pydatetime(),
+                    start.to_pydatetime()
+                ]
+            ).df()
+
+            # Список регионов для итоговой таблицы
+            regions_from_database = con.execute(
+                """
+                SELECT DISTINCT region
+                FROM actual
+                WHERE region IS NOT NULL
+                ORDER BY region
+                """
+            ).fetchdf()["region"].tolist()
+
+        if regions is None:
+            regions = sorted(
+                set(regions_from_database)
+                | set(target_events["region"].dropna().tolist())
+            )
+        else:
+            regions = list(dict.fromkeys(regions))
+        if not regions:
+            raise ValueError(
+                "Не найдены регионы для итоговой таблицы лагов"
+            )
+
+        # Собираем временной индекс
+        if not hourly.empty:
+
+            hourly["_dt"] = (
+                pd.to_datetime(hourly["date"])
+                + pd.to_timedelta(
+                    hourly["hour"].astype(int),
+                    unit="h"
+                )
+            )
+
+            database_hourly_counts = (
+                hourly
+                .set_index("_dt")["alert"]
+                .astype(float)
+            )
+
+        else:
+
+            database_hourly_counts = pd.Series(
+                dtype=float
+            )
+
+        hourly_counts = pd.concat(
+            [database_hourly_counts, target_hourly_counts]
+        ).groupby(level=0).sum()
+
+        # Непрерывная почасовая шкала,
+        # включая предысторию
+        all_hours = pd.date_range(
+            start=history_start,
+            end=end - pd.Timedelta(hours=1),
+            freq="h"
+        )
+
+        # Часы без записей считаем нулевыми
+        hourly_counts = hourly_counts.reindex(
+            all_hours,
+            fill_value=0.0
+        )
+
+        # Для часа t используем только часы до t
+        previous_counts = hourly_counts.shift(1)
+
+        rolling_features = {}
+
+        # Рассчитываем все прежние лаги
+        for name, window in self.windows.items():
+
+            rolling_features[
+                f"global_alerts_{name}"
+            ] = previous_counts.rolling(
+                window=window,
+                min_periods=window
+            ).sum()
+
+        # Тренд за последние 3 часа
+        recent_counts = previous_counts.rolling(
+            window=self.trend_interval,
+            min_periods=self.trend_interval
+        ).sum()
+
+        # Предыдущие 3 часа до последних трёх
+        earlier_counts = hourly_counts.shift(
+            self.trend_interval + 1
+        ).rolling(
+            window=self.trend_interval,
+            min_periods=self.trend_interval
+        ).sum()
+
+        rolling_features[
+            "global_attack_trend_3h"
+        ] = recent_counts - earlier_counts
+
+        # Часы, для которых создаём итоговые признаки
+        output_hours = pd.date_range(
+            start=start,
+            end=end,
+            freq="h",
+            inclusive="left"
+        )
+
+        base = pd.DataFrame({
+
+            "date": output_hours.strftime("%Y-%m-%d"),
+
+            "hour": output_hours.hour.astype("int64"),
+
+            "_dt": output_hours
+        })
+
+        # Подставляем рассчитанные значения лагов
+        for column, values in rolling_features.items():
+
+            base[column] = base["_dt"].map(values)
+
+        base = base.drop(
+            columns=["_dt"]
+        )
+
+        # Лаги глобальные, поэтому одинаковы для всех регионов
+        frames = []
+
+        for index, region in enumerate(
+            regions,
+            start=1
+        ):
+
+            frame = base.copy()
+            frame.insert(0, "region", region)
+
+            frames.append(frame)
+
+            if index % 10 == 0 or index == len(regions):
+                print(
+                    f"GlobalAttackLagsBackfill -> "
+                    f"{index}/{len(regions)}"
+                )
+
+        result = pd.concat(
+            frames,
+            ignore_index=True
+        )
+
+        result = result.sort_values(
+            ["region", "date", "hour"]
+        ).reset_index(drop=True)
+
+        return result
+
+class WeatherBackfill(GettingWeatherRate):
+
+    def output(self, start_date, end_exclusive, regions=None):
+
+        start = _as_moscow_hour(start_date)
+        end = _as_moscow_hour(end_exclusive)
+        if start >= end:
+            raise ValueError("Начало периода должно быть раньше конца периода")
+
+        if regions is None:
+            regions_to_process = self.regions
+        else:
+            unknown_regions = set(regions) - set(self.regions)
+            if unknown_regions:
+                raise ValueError(
+                    f"Нет погодных координат для регионов: "
+                    f"{sorted(unknown_regions)}"
+                )
+            regions_to_process = {
+                name: self.regions[name] for name in regions
+            }
+        if not regions_to_process:
+            raise ValueError("Для загрузки погоды не заданы регионы")
+
+        expected_times = pd.date_range(
+            start=start,
+            end=end,
+            freq="h",
+            inclusive="left",
+        )
+        expected_keys = set(
+            zip(
+                expected_times.strftime("%Y-%m-%d"),
+                expected_times.hour.astype("int64"),
+            )
+        )
+        api_start = start.strftime("%Y-%m-%d")
+        api_end = (end - pd.Timedelta(hours=1)).strftime("%Y-%m-%d")
+        checkpoint_path = module.STABLE_DATA_DIR / (
+            "!WEATHER_BACKFILL_PROGRESS_"
+            f"{start:%Y%m%d%H}_{end:%Y%m%d%H}.csv"
+        )
+
+        all_regions_frames = []
+        completed_regions = set()
+        if checkpoint_path.exists():
+            previous = pd.read_csv(checkpoint_path)
+            previous = _normalize_keys(previous)
+            previous = previous[
+                previous["region"].isin(regions_to_process)
+            ]
+
+            for region, region_frame in previous.groupby("region"):
+                region_keys = set(
+                    zip(region_frame["date"], region_frame["hour"])
+                )
+                if (
+                    len(region_frame) == len(expected_keys)
+                    and region_keys == expected_keys
+                ):
+                    completed_regions.add(region)
+                    all_regions_frames.append(region_frame)
+
+            print(f"Уже загружено регионов: {len(completed_regions)}")
+
+        print(f"Начало додепа: {start}")
+        print(f"Конец додепа (не включая): {end}")
+
+        for region, points in regions_to_process.items():
+            if region in completed_regions:
+                print(f"Пропускаем готовый регион: {region}")
+                continue
+            print(f"\nОбрабатываем регион: {region}")
+
+            if not points:
+                raise ValueError(f"Для региона {region} нет погодных точек")
+
+            point_frames = []
+
+            for i, (latitude, longitude) in enumerate(points):
+
+                print(f"Точка {i + 1}/3")
+
+                params_1 = {
+                    "latitude": latitude,
+                    "longitude": longitude,
+                    "start_date": api_start,
+                    "end_date": api_end,
+                    "hourly": [
+                        "temperature_2m",
+                        "relative_humidity_2m",
+                        "surface_pressure",
+                        "cloud_cover",
+                        "precipitation",
+                        "rain",
+                        "snowfall",
+                        "weather_code",
+                        "wind_speed_10m",
+                        "wind_direction_10m",
+                        "wind_speed_100m",
+                        "wind_direction_100m",
+                    ],
+                    "timezone": "Europe/Moscow",
+                    "wind_speed_unit": "ms",
+                }
+
+                params_2 = {
+                    "latitude": latitude,
+                    "longitude": longitude,
+                    "start_date": api_start,
+                    "end_date": api_end,
+                    "hourly": [
+                        "wind_speed_950hPa",
+                        "wind_direction_950hPa",
+                        "geopotential_height_950hPa",
+                        "wind_speed_900hPa",
+                        "wind_direction_900hPa",
+                        "geopotential_height_900hPa",
+                    ],
+                    "wind_speed_unit": "ms",
+                    "timezone": "Europe/Moscow",
+                    "models": "gfs_seamless",
+                }
+
+                response_1 = self._fetch_hourly(
+                    "https://archive-api.open-meteo.com/v1/archive",
+                    params_1,
+                    "WeatherBackfill",
+                )
+
+                response_2_values = self._fetch_hourly_values(
+                    "https://historical-forecast-api.open-meteo.com/v1/forecast",
+                    params_2,
+                    "WeatherBackfill",
+                )
+
+                values = [
+                    response_1.Variables(j).ValuesAsNumpy()
+                    for j in range(12)
+                ]
+
+                times_utc = pd.date_range(
+                    start=pd.to_datetime(
+                        response_1.Time(), unit="s", utc=True
+                    ),
+                    periods=len(values[0]),
+                    freq=pd.Timedelta(
+                        seconds=response_1.Interval()
+                    ),
+                )
+                times = times_utc.tz_convert(MOSCOW_TZ).tz_localize(None)
+
+                if any(len(v) != len(times) for v in values):
+                    raise ValueError(
+                        f"Несовпадение длины данных: {region}, точка {i + 1}"
+                    )
+
+                if any(len(v) != len(times) for v in response_2_values):
+                    raise ValueError(
+                        f"Несовпадение данных второго API: {region}"
+                    )
+
+                frame = pd.DataFrame({
+                    "region": region,
+                    "date": times.strftime("%Y-%m-%d"),
+                    "hour": times.hour,
+
+                    f"temperature_{i + 1}": values[0],
+                    f"humidity_{i + 1}": values[1],
+                    f"pressure_{i + 1}": values[2],
+                    f"cloud_cover_{i + 1}": values[3],
+                    f"precipitation_{i + 1}": values[4],
+                    f"rain_{i + 1}": values[5],
+                    f"snowfall_{i + 1}": values[6],
+                    f"weather_code_{i + 1}": values[7],
+
+                    f"wind_speed_10m_{i + 1}": values[8],
+                    f"wind_dir_10m_{i + 1}_cos":
+                        np.cos(np.deg2rad(values[9])),
+                    f"wind_dir_10m_{i + 1}_sin":
+                        np.sin(np.deg2rad(values[9])),
+
+                    f"wind_speed_100m_{i + 1}": values[10],
+                    f"wind_dir_100m_{i + 1}_cos":
+                        np.cos(np.deg2rad(values[11])),
+                    f"wind_dir_100m_{i + 1}_sin":
+                        np.sin(np.deg2rad(values[11])),
+
+                    f"wind_speed_500m_{i + 1}": response_2_values[0],
+                    f"wind_direction_500m_{i + 1}_cos":
+                        np.cos(np.deg2rad(response_2_values[1])),
+                    f"wind_direction_500m_{i + 1}_sin":
+                        np.sin(np.deg2rad(response_2_values[1])),
+
+                    f"geopotential_height_950hPa_{i + 1}":
+                        response_2_values[2],
+                    f"wind_speed_1000m_{i + 1}":
+                        response_2_values[3],
+                    f"wind_direction_1000m_{i + 1}_cos":
+                        np.cos(np.deg2rad(response_2_values[4])),
+                    f"wind_direction_1000m_{i + 1}_sin":
+                        np.sin(np.deg2rad(response_2_values[4])),
+
+                    f"geopotential_height_900hPa_{i + 1}":
+                        response_2_values[5],
+                })
+
+                frame = _normalize_keys(frame)
+                frame["_datetime"] = (
+                    pd.to_datetime(frame["date"])
+                    + pd.to_timedelta(frame["hour"], unit="h")
+                )
+                frame = frame.loc[
+                    frame["_datetime"].ge(start)
+                    & frame["_datetime"].lt(end)
+                ].drop(columns="_datetime")
+
+                point_keys = set(zip(frame["date"], frame["hour"]))
+                if (
+                    len(frame) != len(expected_keys)
+                    or point_keys != expected_keys
+                ):
+                    missing_hours = len(expected_keys - point_keys)
+                    raise ValueError(
+                        f"Неполные погодные данные для {region}, "
+                        f"точка {i + 1}: отсутствует часов {missing_hours}"
+                    )
+
+                point_frames.append(frame)
+
+            # Объединяем три точки региона
+            region_data = point_frames[0]
+
+            for point_frame in point_frames[1:]:
+                region_data = pd.merge(
+                    region_data,
+                    point_frame,
+                    on=["region", "date", "hour"],
+                    how="inner",
+                    validate="one_to_one",
+                )
+
+            region_keys = set(zip(region_data["date"], region_data["hour"]))
+            if (
+                len(region_data) != len(expected_keys)
+                or region_keys != expected_keys
+            ):
+                raise ValueError(
+                    f"Погодная таблица региона {region} "
+                    "не покрывает весь интервал"
+                )
+
+            all_regions_frames.append(region_data)
+            # Сохраняем только целые регионы, чтобы загрузку можно было продолжить.
+            pd.concat(
+                all_regions_frames,
+                ignore_index=True
+            ).to_csv(
+                checkpoint_path,
+                index=False,
+                encoding="utf-8-sig"
+            )
+
+            print(f"Промежуточный результат сохранён: {region}")
+
+        result = pd.concat(
+            all_regions_frames,
+            ignore_index=True
+        )
+
+        result = _normalize_keys(result)
+        if result.duplicated(["region", "date", "hour"]).any():
+            raise ValueError("В итоговой погодной таблице повторяются ключи")
+
+        result = result.sort_values(
+            ["region", "date", "hour"]
+        ).reset_index(drop=True)
+
+        print("\nДОДЕП ЗАВЕРШЁН")
+        print("Размер таблицы:", result.shape)
+        print("Количество регионов:", result["region"].nunique())
+        print("Первые строки:")
+        print(result.head())
+
+        return result
+
+class GettingTimeFeatures:  # Тайя делает
+    def __init__(self):
+        self.regions = GettingWeatherRate().regions
+        
+    def make_skeleton(self, start_date, end_exclusive, regions=None):
+        start = _as_moscow_hour(start_date)
+        end = _as_moscow_hour(end_exclusive)
+        if start >= end:
+            raise ValueError("Начало периода должно быть раньше конца периода")
+
+        if regions is None:
+            region_names = list(self.regions)
+        else:
+            region_names = list(regions)
+            unknown_regions = set(region_names) - set(self.regions)
+            if unknown_regions:
+                raise ValueError(
+                    f"Нет координат для регионов: {sorted(unknown_regions)}"
+                )
+        if not region_names:
+            raise ValueError("Для временных признаков не заданы регионы")
+
+        hours = pd.date_range(
+            start=start,
+            end=end,
+            freq="h",
+            inclusive="left",
+        )
+        skeleton = pd.DataFrame(
+            index=pd.MultiIndex.from_product(
+                [region_names, hours],
+                names=["region", "datetime_hour"],
+            )
+        ).reset_index()
+        skeleton["date"] = skeleton["datetime_hour"].dt.date
+        skeleton["hour"] = skeleton["datetime_hour"].dt.hour
+        return skeleton
+    
+    def add_calendar(self, df):
+        d = pd.to_datetime(df["date"])
+        df["is_weekend"] = (d.dt.dayofweek >= 5).astype(int)
+            
+        years =  d.dt.year.unique().tolist()
+        ru = holidays.Russia(years=years)
+        ua = holidays.Ukraine(years=years)
+            
+        df["is_holiday_ru"] = d.dt.date.isin(ru).astype(int)
+        df["is_holiday_ua"] = d.dt.date.isin(ua).astype(int)
+
+        
+        return df
+      
+    def sun_features(self, lat, lon, day):
+        obs = Observer(latitude=lat, longitude=lon)
+        try:
+            s = sun(obs, date=day, tzinfo="Europe/Moscow")
+            sunset_h = s["sunset"].hour + s["sunset"].minute / 60
+            sunrise_h = s["sunrise"].hour + s["sunrise"].minute / 60
+            dark_h = 24 - (sunset_h - sunrise_h)
+            polar = "no"
+        except ValueError:
+            sunset_h = None
+            if 4 <= day.month <= 9:   
+                polar = "day" # лето: полярный день
+                dark_h = 0
+            else:                            # зима: полярная ночь
+                polar = "night"
+                dark_h = 24
+                
+        return dark_h, sunset_h, polar
+      
+    def add_sun(self, df):
+        df["_day"] = pd.to_datetime(df["date"]).dt.date        # ключ одного формата
+
+        pairs = df[["region", "_day"]].drop_duplicates()                    # уникальные пары
+        rows = []
+        for region, day in pairs.itertuples(index=False):
+            points = self.regions[region]
+            lat_c = (points[0][0] + points[1][0] + points[2][0])/3
+            lon_c = (points[0][1] + points[1][1] + points[2][1])/3
+            dark_h, sunset_h, polar = self.sun_features(lat_c, lon_c, day)
+            rows.append({"region": region, "_day": day,
+                         "dark_h": dark_h, "sunset_h": sunset_h, "polar": polar})
+        sun_table = pd.DataFrame(rows)
+
+        df = pd.merge(df, sun_table, on=["region", "_day"], how="left")
+        df["hours_to_sunset"] = np.where(df["polar"] == "day", 24,
+        np.where(df["polar"] == "night", 0, df["sunset_h"] - df["hour"]))                          
+
+        df = df.drop(columns=["_day", "sunset_h", "polar"])                         
+        return df
+    
+    def output(self, start_date=None, end_exclusive=None, regions=None):
+        if start_date is None or end_exclusive is None:
+            default_start, default_end = _get_default_period()
+            if start_date is None:
+                start_date = default_start
+            if end_exclusive is None:
+                end_exclusive = default_end
+
+        skeleton = self.make_skeleton(
+            start_date=start_date,
+            end_exclusive=end_exclusive,
+            regions=regions,
+        )
+        skeleton = skeleton.drop(columns=["datetime_hour"])
+        skeleton["date"] = skeleton["date"].astype(str)
+        return self.add_sun(self.add_calendar(skeleton))
+
+    def next_hour_output(self, now=None):
+        if now is None:
+            now = pd.Timestamp.now(tz="Europe/Moscow").tz_localize(None)
+        next_hour = now.floor("h") + pd.Timedelta(hours=1)
+
+        skeleton = self.make_skeleton(
+            start_date=next_hour,
+            end_exclusive=next_hour + pd.Timedelta(hours=1),
+        ).drop(columns=["datetime_hour"])
+        skeleton["date"] = skeleton["date"].astype(str)
+        return self.add_sun(self.add_calendar(skeleton))
+
+class GettingStrategicValue: # Тайя далает
+    def __init__(self):
+        self.border = [
+            [52.321361, 32.487542],
+            [51.12807108164261, 35.15946110018769],
+            [50.300285107104294, 36.51077941068638],
+            [50.04265472237186, 38.166159810880565],
+            [49.57138933455493, 40.123823533690185],
+            [48.31071360852094, 39.868735800192056],
+            [47.24763104696261, 38.29128517944734]
+        ]
+    def add_distance(self, df):
+        regions = GettingWeatherRate().regions
+        dist = {}                                   # словарь: регион -> км
+        for region in df["region"].unique():           # каждый регион по одному разу
+            points = regions[region]
+            lat_c = (points[0][0] + points[1][0] + points[2][0])/3
+            lon_c = (points[0][1] + points[1][1] + points[2][1])/3
+            dist[region] = self.dist_to_border(lat_c, lon_c)
+        df["dist_to_border_km"] = df["region"].map(dist)
+        return df
+    
+    def dist_to_border(self, lat, lon):
+        distances = []
+        for point in self.border:
+            d = geodesic((lat, lon), (point[0], point[1])).km
+            distances.append(d)
+        return min(distances)
+    def region_table(self, regions=None):
+        available_regions = list(GettingWeatherRate().regions)
+        region_names = (
+            available_regions if regions is None else list(regions)
+        )
+        unknown_regions = set(region_names) - set(available_regions)
+        if unknown_regions:
+            raise ValueError(
+                f"Нет стратегических данных для регионов: "
+                f"{sorted(unknown_regions)}"
+            )
+
+        r = pd.read_csv(
+            STABLE_DATA_DIR / "refines_of_regions.csv",
+            encoding="utf-8-sig",
+        )
+        g = r.groupby("region").agg(npz_count=("name", "count"),
+                                    npz_capacity=("capacity_mt", "sum")).reset_index()
+        region_frame = pd.DataFrame({"region": region_names})
+        res = pd.merge(region_frame, g, on="region", how="left")
+        res = res.fillna(0)
+        res = self.add_distance(res)
+
+        return res
+
+    def output(self, start_date=None, end_exclusive=None, regions=None):
+        if start_date is None or end_exclusive is None:
+            default_start, default_end = _get_default_period()
+            if start_date is None:
+                start_date = default_start
+            if end_exclusive is None:
+                end_exclusive = default_end
+
+        time_features = GettingTimeFeatures()
+        hourly = time_features.make_skeleton(
+            start_date=start_date,
+            end_exclusive=end_exclusive,
+            regions=regions,
+        ).drop(columns=["datetime_hour"])
+        hourly["date"] = hourly["date"].astype(str)
+
+        res = self.region_table(regions=regions)
+
+        hourly = hourly.merge(
+            res,
+            on="region",
+            how="left",
+            validate="many_to_one",
+        )
+
+        return hourly
+
+
+class GettingHistoricalStats:  # Тайя делает
+    def __init__(self, db_path=None):
+        self.windows = {
+            "3h": 3,
+            "6h": 6,
+            "12h": 12,
+            "1d": 24,
+            "2d": 48,
+            "3d": 72,
+            "7d": 168,
+            "30d": 720,
+        }
+        self.attack_counts = [5, 10, 20]
+        self.history_hours = max(self.windows.values())
+        self.db_path = (
+            Path(db_path)
+            if db_path is not None
+            else DB_PATH
+        )
+
+    def output(
+        self,
+        target,
+        start_date=None,
+        end_exclusive=None,
+        regions=None,
+    ):
+        if start_date is None or end_exclusive is None:
+            default_start, default_end = _get_default_period(self.db_path)
+            if start_date is None:
+                start_date = default_start
+            if end_exclusive is None:
+                end_exclusive = default_end
+
+        start = _as_moscow_hour(start_date)
+        end = _as_moscow_hour(end_exclusive)
+        if start >= end:
+            raise ValueError("Начало периода должно быть раньше конца периода")
+
+        if regions is None:
+            regions = list(GettingWeatherRate().regions)
+        else:
+            regions = list(dict.fromkeys(regions))
+        if not regions:
+            raise ValueError("Для исторических признаков не заданы регионы")
+
+        database_events, history_start = _load_actual_events(
+            start,
+            self.history_hours,
+            db_path=self.db_path,
+            regions=regions,
+        )
+
+        target_events = target.copy()
+        if (
+            "hour" not in target_events.columns
+            and "time" in target_events.columns
+        ):
+            target_events = target_events.rename(columns={"time": "hour"})
+        target_events = _normalize_keys(
+            target_events[["region", "date", "hour"]]
+        )
+        target_datetimes = (
+            pd.to_datetime(target_events["date"])
+            + pd.to_timedelta(target_events["hour"], unit="h")
+        )
+        target_events = target_events.loc[
+            target_datetimes.ge(start) & target_datetimes.lt(end)
+            & target_events["region"].isin(regions)
+        ]
+        events = pd.concat(
+            [database_events, target_events],
+            ignore_index=True,
+        ).drop_duplicates(["region", "date", "hour"])
+
+        time_features = GettingTimeFeatures()
+        df = _normalize_keys(
+            time_features.make_skeleton(
+                start_date=history_start,
+                end_exclusive=end,
+                regions=regions,
+            ).drop(columns=["datetime_hour"])
+        )
+        df = self.add_frequency(df, events)
+        df = self.add_intervals(df, events)
+
+        output_datetimes = (
+            pd.to_datetime(df["date"])
+            + pd.to_timedelta(df["hour"], unit="h")
+        )
+        df = df.loc[
+            output_datetimes.ge(start) & output_datetimes.lt(end)
+        ].drop(columns=["alert"])
+        return df.sort_values(
+            ["region", "date", "hour"]
+        ).reset_index(drop=True)
+
+    def add_frequency(self, df, target):
+        df = df.copy()
+        target = target.copy()
+        target["alert"] = 1
+        df["_date"] = pd.to_datetime(df["date"]).dt.strftime("%Y-%m-%d")
+        target["_date"] = pd.to_datetime(target["date"]).dt.strftime("%Y-%m-%d")
+        df = pd.merge(df, target[["region", "_date", "hour", "alert"]],
+                    on=["region", "_date", "hour"], how="left")
+        df["alert"] = df["alert"].fillna(0)
+        df["_dt"] = pd.to_datetime(df["_date"]) + pd.to_timedelta(df["hour"], unit="h")
+        df = df.sort_values(["region", "_dt"])
+        for name, w in self.windows.items():
+            df[f"region_alerts_{name}"] = df.groupby("region")["alert"].transform(
+                lambda s: s.shift(1).rolling(w).sum()
+            )                                          # твой цикл
+        df = df.drop(columns=['_date','_dt'])                      # помощники
+        return df
+    
+    def add_intervals(self, df, target):
+        df = df.copy()
+        t = target.copy()
+        t["_dt"] = (pd.to_datetime(t["date"]) + pd.to_timedelta(t["hour"], unit="h")).astype("datetime64[ns]")
+        t = t.sort_values(["region", "_dt"])
+
+        # 1. начала атак
+        t["gap"] = t.groupby("region")["_dt"].diff()
+        starts = t[t["gap"] != pd.Timedelta(hours=1)].copy()
+
+        # 2. интервалы и скользящие средние
+        starts["interval_h"] = starts.groupby("region")["_dt"].diff().dt.total_seconds() / 3600
+        cols = ["region", "_dt"]
+        for n in self.attack_counts:
+            starts[f"region_mean_int_{n}"] = starts.groupby("region")["interval_h"].transform(lambda s: s.rolling(n).mean())
+            cols.append(f"region_mean_int_{n}")
+
+        if starts.empty:
+            for n in self.attack_counts:
+                df[f"region_mean_int_{n}"] = np.nan
+            return df
+
+        # 3. раздать на каждый час
+        df["_dt"] = (pd.to_datetime(df["date"]) + pd.to_timedelta(df["hour"], unit="h")).astype("datetime64[ns]")
+        df = pd.merge_asof(df.sort_values("_dt"),
+              starts[cols].sort_values("_dt"),
+              on="_dt", by="region", allow_exact_matches=False)
+        df = df.sort_values(["region", "_dt"]).drop(columns=["_dt"])
+        return df
+
+
+class GettingNeighborsValues:
+    def __init__(self, db_path=None):
+        self.windows = {
+            "3h": 3,
+            "6h": 6,
+            "12h": 12,
+            "1d": 24,
+            "2d": 48,
+            "3d": 72,
+            "7d": 168,
+            "30d": 720,
+        }
+        self.history_hours = max(self.windows.values())
+        self.db_path = Path(db_path) if db_path is not None else DB_PATH
+
+        neighbor_table = pd.read_csv(
+            STABLE_DATA_DIR / "neighbouring_regions_ru.csv",
+            encoding="utf-8-sig",
+        )
+        self.from_region_to_neighbors = {}
+        for region, neighbors in neighbor_table.itertuples(
+            index=False,
+            name=None,
+        ):
+            region = str(region).strip()
+            if pd.isna(neighbors) or str(neighbors).strip() == "-":
+                self.from_region_to_neighbors[region] = []
+            else:
+                self.from_region_to_neighbors[region] = [
+                    neighbor.strip()
+                    for neighbor in str(neighbors).split(";")
+                    if neighbor.strip()
+                ]
+
+    def output(
+        self,
+        target,
+        start_date=None,
+        end_exclusive=None,
+        regions=None,
+    ):
+        if start_date is None or end_exclusive is None:
+            default_start, default_end = _get_default_period(self.db_path)
+            if start_date is None:
+                start_date = default_start
+            if end_exclusive is None:
+                end_exclusive = default_end
+
+        start = _as_moscow_hour(start_date)
+        end = _as_moscow_hour(end_exclusive)
+        if start >= end:
+            raise ValueError("Начало периода должно быть раньше конца периода")
+
+        if regions is None:
+            regions = list(GettingWeatherRate().regions)
+        else:
+            regions = list(dict.fromkeys(regions))
+        if not regions:
+            raise ValueError("Для соседских признаков не заданы регионы")
+
+        database_events, history_start = _load_actual_events(
+            start,
+            self.history_hours,
+            db_path=self.db_path,
+        )
+
+        target_events = target.copy()
+        if (
+            "hour" not in target_events.columns
+            and "time" in target_events.columns
+        ):
+            target_events = target_events.rename(columns={"time": "hour"})
+        target_events = _normalize_keys(
+            target_events[["region", "date", "hour"]]
+        )
+        target_datetimes = (
+            pd.to_datetime(target_events["date"])
+            + pd.to_timedelta(target_events["hour"], unit="h")
+        )
+        target_events = target_events.loc[
+            target_datetimes.ge(start) & target_datetimes.lt(end)
+        ]
+        events = pd.concat(
+            [database_events, target_events],
+            ignore_index=True,
+        ).drop_duplicates(["region", "date", "hour"])
+
+        time_features = GettingTimeFeatures()
+        df = _normalize_keys(
+            time_features.make_skeleton(
+                start_date=history_start,
+                end_exclusive=end,
+                regions=regions,
+            ).drop(columns=["datetime_hour"])
+        )
+
+        region_set = set(regions)
+        neighbor_rows = []
+        for region, date, hour in events.itertuples(index=False, name=None):
+            for neighbor in self.from_region_to_neighbors.get(region, ()):
+                if neighbor != region and neighbor in region_set:
+                    neighbor_rows.append((neighbor, date, hour))
+
+        if neighbor_rows:
+            neighbor_events = pd.DataFrame(
+                neighbor_rows,
+                columns=["region", "date", "hour"],
+            )
+            neighbor_events = (
+                neighbor_events.groupby(
+                    ["region", "date", "hour"],
+                    as_index=False,
+                )
+                .size()
+                .rename(columns={"size": "neighbor_alert"})
+            )
+            neighbor_events = _normalize_keys(neighbor_events)
+        else:
+            neighbor_events = pd.DataFrame(
+                columns=["region", "date", "hour", "neighbor_alert"]
+            )
+            neighbor_events = _normalize_keys(neighbor_events)
+
+        df = df.merge(
+            neighbor_events,
+            on=["region", "date", "hour"],
+            how="left",
+            validate="one_to_one",
+        )
+        df["neighbor_alert"] = pd.to_numeric(
+            df["neighbor_alert"],
+            errors="raise",
+        ).fillna(0)
+        df["_dt"] = (
+            pd.to_datetime(df["date"])
+            + pd.to_timedelta(df["hour"], unit="h")
+        )
+        df = df.sort_values(["region", "_dt"]).reset_index(drop=True)
+        for name, window in self.windows.items():
+            df[f"neighbors_alerts_{name}"] = df.groupby("region")[
+                "neighbor_alert"
+            ].transform(
+                lambda values: values.shift(1).rolling(
+                    window,
+                    min_periods=window,
+                ).sum()
+            )
+
+        output_datetimes = df["_dt"]
+        df = df.loc[
+            output_datetimes.ge(start) & output_datetimes.lt(end)
+        ].drop(columns=["_dt", "neighbor_alert"])
+        return df.sort_values(
+            ["region", "date", "hour"]
+        ).reset_index(drop=True)
+
+
 if __name__ == "__main__":
     data_set_dodep = GetDodepDS()
-    OUTPUT = data_set_dodep.main()
-    print(OUTPUT.sample())
+    OUTPUT = _append_actual_rows(data_set_dodep.main())
+    OUTPUT.to_csv(STABLE_DATA_DIR / "dodep_lags.csv", index=False)
+    print(OUTPUT)
