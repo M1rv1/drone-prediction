@@ -14,3 +14,15 @@ __pycache__/
 *.py[cod]
 .ipynb_checkpoints/
 .DS_Store
+
+#Файл сессии тг
+/backend/!stabledata/session_tg.session
+
+# Local Python virtual environment
+.venv/
+
+# Local datasets and generated backfills
+/backend/!stabledata/*.csv
+
+# Сгенерированная модель
+/backend/model/!_air_prediction_will_start_next_20h.cbm

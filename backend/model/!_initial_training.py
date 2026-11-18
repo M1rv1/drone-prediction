@@ -5,6 +5,7 @@ class BaseModel:
     def __init__ (self):
         self.X_and_Y = pd.read_csv("AirPrediction\\!DB\\!FINAL_FEATURES.csv", encoding="utf-8-sig")
         self.X_and_Y["_dt"] = pd.to_datetime(self.X_and_Y["date"]) + pd.to_timedelta(self.X_and_Y["hour"], unit="h")
+        self.X_and_Y = self.X_and_Y.drop(columns=['alert'])
         self.train = None
         self.test = None
         self.valid = None

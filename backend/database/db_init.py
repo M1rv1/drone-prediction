@@ -1,6 +1,24 @@
 import duckdb
 
 import pandas as pd
+from pathlib import Path
+
+
+def create_bd(frame: pd.DataFrame, db_path=None):
+    database_path = (
+        Path(db_path)
+        if db_path is not None
+        else Path(__file__).resolve().parents[2] / "!DB" / "DataBase.duckdb"
+    )
+
+    with duckdb.connect(str(database_path)) as con:
+        con.register("actual_frame", frame)
+        try:
+            con.execute(
+                "CREATE OR REPLACE TABLE actual AS SELECT * FROM actual_frame"
+            )
+        finally:
+            con.unregister("actual_frame")
 
 class DataBase:
     def __init__(self):

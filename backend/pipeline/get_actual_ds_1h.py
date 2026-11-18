@@ -1,7 +1,13 @@
 import holidays 
 import os
+import time
+import importlib.util
+
+import duckdb
+import openmeteo_requests
 import pandas as pd
 import numpy as np 
+import requests_cache
 from astral import Observer
 from astral.sun import sun
 from geopy.distance import geodesic
@@ -13,86 +19,295 @@ from skyfield import almanac
 from openai import OpenAI
 from dotenv import load_dotenv
 from telethon import TelegramClient
-import time
-import requests_cache
-import openmeteo_requests
 from retry_requests import retry
-import duckdb
 
 STABLE_DATA_DIR = Path(__file__).resolve().parents[1] / "!stabledata"
+DB_PATH = Path(__file__).resolve().parents[2] / "!DB" / "DataBase.duckdb"
+KEY_COLUMNS = ["region", "date", "hour"]
 
+
+def _normalize_hour_keys(frame, name, deduplicate=False):
+    missing = set(KEY_COLUMNS) - set(frame.columns)
+    if missing:
+        raise ValueError(
+            f"Таблица {name} не содержит ключи: {sorted(missing)}"
+        )
+
+    result = frame.copy()
+    result["region"] = result["region"].astype("string").str.strip()
+    result["date"] = pd.to_datetime(
+        result["date"],
+        errors="raise",
+    ).dt.strftime("%Y-%m-%d")
+    result["hour"] = pd.to_numeric(
+        result["hour"],
+        errors="raise",
+    ).astype("int64")
+    if not result["hour"].between(0, 23).all():
+        raise ValueError(f"В таблице {name} есть часы вне диапазона 0–23")
+    if result.duplicated(KEY_COLUMNS).any():
+        if deduplicate:
+            result = result.drop_duplicates(KEY_COLUMNS)
+        else:
+            raise ValueError(
+                f"В таблице {name} повторяются ключи region/date/hour"
+            )
+    return result
+
+
+def _add_current_hour_targets(features, target):
+    output = _normalize_hour_keys(features, "hourly features")
+    target_keys = _normalize_hour_keys(
+        target,
+        "target",
+        deduplicate=True,
+    )[KEY_COLUMNS]
+    target_keys["alert"] = 1
+    output = output.merge(
+        target_keys,
+        on=KEY_COLUMNS,
+        how="left",
+        validate="one_to_one",
+    )
+    output["alert"] = output["alert"].fillna(0).astype("int8")
+    output["will_start_next_20h"] = None
+    return output
+
+
+def _load_dodep_module():
+    dodep_path = Path(__file__).with_name("get_dodep_ds.py")
+    spec = importlib.util.spec_from_file_location(
+        "dodep_pipeline_for_current_hour",
+        dodep_path,
+    )
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Не удалось загрузить pipeline из {dodep_path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _load_target_history(past_hour, current_target, history_days=30):
+    hour = past_hour.astimezone(ZoneInfo("Europe/Moscow")).replace(
+        tzinfo=None,
+        minute=0,
+        second=0,
+        microsecond=0,
+    )
+    history_start = hour - timedelta(days=history_days)
+    with duckdb.connect(str(DB_PATH), read_only=True) as con:
+        history = con.execute(
+            """
+            SELECT DISTINCT
+                region,
+                CAST(date AS DATE) AS date,
+                CAST(hour AS BIGINT) AS hour
+            FROM actual
+            WHERE
+                region IS NOT NULL
+                AND COALESCE(alert, 0) > 0
+                AND CAST(date AS TIMESTAMP)
+                    + CAST(hour AS BIGINT) * INTERVAL '1 hour' >= ?
+                AND CAST(date AS TIMESTAMP)
+                    + CAST(hour AS BIGINT) * INTERVAL '1 hour' < ?
+            """,
+            [history_start, hour],
+        ).df()
+
+    current = current_target.copy()
+    if "hour" not in current.columns and "time" in current.columns:
+        current = current.rename(columns={"time": "hour"})
+    current = _normalize_hour_keys(
+        current,
+        "target",
+        deduplicate=True,
+    )
+    current_dt = (
+        pd.to_datetime(current["date"])
+        + pd.to_timedelta(current["hour"], unit="h")
+    )
+    current = current.loc[
+        current_dt.ge(hour)
+        & current_dt.lt(hour + timedelta(hours=1))
+    ]
+
+    history = _normalize_hour_keys(history, "actual history")
+    return pd.concat(
+        [history, current[KEY_COLUMNS]],
+        ignore_index=True,
+    ).drop_duplicates(KEY_COLUMNS)
 
 class Getting1hDataSet:
-    def __init__(self):
-        self.past_hour = (
-            datetime.now(ZoneInfo("Europe/Moscow"))
-            .replace(minute=0, second=0, microsecond=0)
-            - timedelta(hours=1)
+    def __init__(self, past_hour=None):
+        timezone = ZoneInfo("Europe/Moscow")
+        if past_hour is None:
+            now = datetime.now(timezone)
+            past_hour = now.replace(
+                minute=0,
+                second=0,
+                microsecond=0,
+            ) - timedelta(hours=1)
+        else:
+            past_hour = pd.Timestamp(past_hour)
+            if past_hour.tzinfo is None:
+                past_hour = past_hour.tz_localize(timezone)
+            else:
+                past_hour = past_hour.tz_convert(timezone)
+            past_hour = past_hour.to_pydatetime()
+
+        self.past_hour = past_hour.replace(
+            minute=0,
+            second=0,
+            microsecond=0,
         )
+        current_hour = datetime.now(timezone).replace(
+            minute=0,
+            second=0,
+            microsecond=0,
+        )
+        if self.past_hour >= current_hour:
+            raise ValueError("past_hour должен обозначать завершённый час")
         
     def main(self):
-        OUTPUT = None
-
-        keys = ["region", "date", "hour"]
 
         TARGET = GettingTargetVariable()
         table_of_target = TARGET.output(self.past_hour)
+        if "hour" not in table_of_target.columns and "time" in table_of_target: table_of_target = table_of_target.rename(columns={"time": "hour"})
+        table_of_target = _normalize_hour_keys(table_of_target, "target")
         self.print_message("0/8 - TARGET")
+
         
         STRATEGIC_FEATURES = TimeStrategicFeatures()
         table_of_strategic_features = STRATEGIC_FEATURES.hour_output(self.past_hour)
         self.print_message("1/8 - table_of_strategic_features")
 
+
         LUNAR_FEATURES = TimeLunarFeatures(regions=list(STRATEGIC_FEATURES.regions.keys()))
         table_of_lunar_features = LUNAR_FEATURES.hour_output(self.past_hour)
         self.print_message("2/8 - table_of_lunar_features")
 
-        WEATHER_FEATURES = WeatherFeatures(regions=STRATEGIC_FEATURES.regions)
+
+        WEATHER_FEATURES = WeatherFeatures(STRATEGIC_FEATURES.regions)
         table_of_weather_features = WEATHER_FEATURES.hour_output(self.past_hour)
         self.print_message("3/8 - table_of_weather_features")
 
-        # Загружаем исторические данные атак
-        db_path = STABLE_DATA_DIR.parent / "!DB" / "DataBase.duckdb"
 
-        with duckdb.connect(str(db_path), read_only=True) as con:
-            historical_target = con.execute("""
-                SELECT
-                    date,
-                    hour,
-                    SUM(COALESCE(alert, 0)) AS alert
-                FROM actual
-                GROUP BY date, hour
-            """).fetchdf()
+        dodep_pipeline = _load_dodep_module()
+        TIME_FEATURES = dodep_pipeline.GettingTimeFeatures()
+        table_of_time_features = TIME_FEATURES.output(
+            start_date=self.past_hour,
+            end_exclusive=self.past_hour + timedelta(hours=1),
+            regions=list(STRATEGIC_FEATURES.regions),
+        )
+        self.print_message("4/8 - table_of_time_features")
 
-        GLOBAL_ATTACK_LAGS = GettingGlobalAttackLags()
-        table_of_lags_features = GLOBAL_ATTACK_LAGS.output(table_of_strategic_features[keys].copy(), historical_target)
-        self.print_message("4/8 -  table_of_lags_features")
 
-        OUTPUT = pd.merge(
-            table_of_strategic_features,
-            table_of_lunar_features,
-            on=keys,
-            how="left",
-            validate="one_to_one"
+        HISTORICAL_FEATURES = dodep_pipeline.GettingHistoricalStats(
+            db_path=DB_PATH,
+        )
+        table_of_historical_features = HISTORICAL_FEATURES.output(
+            table_of_target,
+            start_date=self.past_hour,
+            end_exclusive=self.past_hour + timedelta(hours=1),
+            regions=list(STRATEGIC_FEATURES.regions),
+        )
+        self.print_message("5/8 - table_of_historical_features")
+
+
+        GLOBAL_ATTACK_LAGS = dodep_pipeline.GlobalAttackLagsBackfill(
+            db_path=DB_PATH,
+        )
+        table_of_global_attack_lags = GLOBAL_ATTACK_LAGS.output(
+            table_of_target,
+            start_date=self.past_hour,
+            end_exclusive=self.past_hour + timedelta(hours=1),
+            regions=list(STRATEGIC_FEATURES.regions),
+        )
+        self.print_message("6/8 - table_of_global_attack_lags")
+
+
+        NEIGHBORS_FEATURES = dodep_pipeline.GettingNeighborsValues(
+            db_path=DB_PATH,
+        )
+        table_of_neighbor_features = NEIGHBORS_FEATURES.output(
+            table_of_target,
+            start_date=self.past_hour,
+            end_exclusive=self.past_hour + timedelta(hours=1),
+            regions=list(STRATEGIC_FEATURES.regions),
+        )
+        self.print_message("7/8 - table_of_neighbor_features")
+
+
+        geo_features = dodep_pipeline.GettingGeoSpaceValue()
+        target_history = _load_target_history(
+            self.past_hour,
+            table_of_target,
+        )
+        table_of_geo_space_features = geo_features.output(
+            target_history,
+            650.0,
+            700.0,
+            start_date=self.past_hour,
+            end_exclusive=self.past_hour + timedelta(hours=1),
+            regions=list(STRATEGIC_FEATURES.regions),
+        )
+        self.print_message("8/8 - table_of_geo_space_features")
+
+        output = self._merge_feature_tables(
+            ("lunar", table_of_lunar_features),
+            [
+                ("strategic", table_of_strategic_features),
+                ("weather", table_of_weather_features),
+                ("time", table_of_time_features),
+                ("historical", table_of_historical_features),
+                ("global attack lags", table_of_global_attack_lags),
+                ("neighbors", table_of_neighbor_features),
+                ("geo space", table_of_geo_space_features),
+            ],
+        )
+        output = _add_current_hour_targets(output, table_of_target)
+
+        return dodep_pipeline._append_actual_rows(
+            output,
+            db_path=DB_PATH,
         )
 
-        OUTPUT = pd.merge(
-            OUTPUT,
-            table_of_weather_features,
-            on=keys,
-            how="left",
-            validate="one_to_one"
-        )
+    def _merge_feature_tables(self, base_item, feature_tables):
+        base_name, base = base_item
+        output = _normalize_hour_keys(base, base_name)
+        for name, frame in feature_tables:
+            table = _normalize_hour_keys(frame, name)
+            overlapping = (
+                set(output.columns) & set(table.columns) - set(KEY_COLUMNS)
+            )
+            if overlapping:
+                raise ValueError(
+                    f"В таблице {name} повторяются признаки: "
+                    f"{sorted(overlapping)}"
+                )
 
-        OUTPUT = pd.merge(
-            OUTPUT,
-            table_of_lags_features,
-            on=keys,
-            how="left",
-            validate="one_to_one"
-        )
-            
-        return OUTPUT
+            key_check = output[KEY_COLUMNS].merge(
+                table[KEY_COLUMNS],
+                on=KEY_COLUMNS,
+                how="outer",
+                validate="one_to_one",
+                indicator=True,
+            )
+            if not key_check["_merge"].eq("both").all():
+                missing = int(key_check["_merge"].eq("left_only").sum())
+                extra = int(key_check["_merge"].eq("right_only").sum())
+                raise ValueError(
+                    f"Ключи таблицы {name} не совпадают с {base_name}: "
+                    f"отсутствуют {missing}, лишние {extra}"
+                )
+
+            output = output.merge(
+                table,
+                on=KEY_COLUMNS,
+                how="left",
+                validate="one_to_one",
+            )
+        return output
     
     def print_message(self, message):
         print("="*45)
@@ -292,8 +507,6 @@ class TimeStrategicFeatures:  # Тая ляля делала
         df["hour"] = hour.hour
 
         df = self.add_cyclic(df)
-        df = self.add_calendar(df)
-        df = self.add_sun(df)
         df = pd.merge(df, self.region_table(), on="region", how="left")
         return df
     def range_output(self, start, end):
@@ -957,8 +1170,16 @@ class GettingTargetVariable:
     def __init__(self):
         load_dotenv()
 
-        self.api_id_tg = os.getenv("API_ID_TG")
+        api_id = os.getenv("API_ID_TG")
         self.api_hash_tg = os.getenv("API_HASH_TG")
+        if not api_id or not self.api_hash_tg:
+            raise RuntimeError(
+                "Для Telegram задайте API_ID_TG и API_HASH_TG в .env"
+            )
+        try:
+            self.api_id_tg = int(api_id)
+        except ValueError as exc:
+            raise RuntimeError("API_ID_TG должен быть числом") from exc
 
         self.client = OpenAI(
             api_key=os.getenv("OPENAI_API_KEY"),
@@ -1151,7 +1372,8 @@ class GettingTargetVariable:
         chunk_text = "\n----------\n".join(chunk) + "\n----------\n"
         
         response = self.client.chat.completions.create(
-            model="gpt-6.1-sol",
+            # model="gpt-6.1-sol",
+            model="gpt-6-luna",
             messages = [
                 {"role": "system", "content": self.promt},
                 {"role": "user", "content": chunk_text},
@@ -1176,9 +1398,13 @@ class GettingTargetVariable:
         else:
             print("Провайдер не вернул статистику токенов")
 
-        return response.choices[0].message.content
+        content = response.choices[0].message.content
+        if not isinstance(content, str) or not content.strip():
+            raise RuntimeError("Модель вернула пустой ответ для Telegram-чанка")
+        return content.strip()
         
     def get_chunks(self, p_hour):
+        p_hour = self._normalize_past_hour(p_hour)
     
         now = p_hour + timedelta(hours=1)
         end = p_hour 
@@ -1197,12 +1423,14 @@ class GettingTargetVariable:
         
                 if message_time < end:
                     break
-                if message_time > now:
+                if message_time >= now:
                     continue
                 
                 time = message_time.strftime("|%Y-%m-%d %H:%M:%S|")
         
                 text = message.text
+                if not text:
+                    continue
                 text = text.split("\n")
                 for i in range(0, len(text)):
                     if "@" in text[i] or "https://" in text[i] or "Наш канал в МАХ" in text[i]:
@@ -1231,212 +1459,87 @@ class GettingTargetVariable:
 
     def output(self, past_hour): # Тут просто собирается воедино взаимодействие с локальной нейросетью и разбиение на чанки тг паблика
         chunks = self.get_chunks(past_hour)
-        dict_for_table_out = { # Это итоговый DataFrame, который мы хотим в итоге в .csv формат перевести
+        dict_for_table_out = {
             "region":[],
             "date":[],
             "hour":[]
         }
-        load_name = "GettingTargetVariable" # Все для вывода прогресса в консоль
+        load_name = "GettingTargetVariable"
         all_steps = len(chunks)
-        cur_step = 1
-        for cur_chunck in chunks: # Просто каждый чанк закидваем локалку
-            ans = self.get_singular_answer(cur_chunck)
-            # print(cur_chunck)
-            # print(ans)
-            if len(ans) <= 4: # Если нет признаков, что очень вряд ли, то пропускаем чанк
-                print(ans)
-                print(cur_chunck)      
-                print(f"{load_name} -> {cur_step}/{all_steps}") # Вывод прогресса
-                cur_step += 1
+        for cur_step, cur_chunk in enumerate(chunks, start=1):
+            answer = self.get_singular_answer(cur_chunk)
+            lines = [
+                line.strip().strip("`").strip()
+                for line in answer.splitlines()
+                if line.strip()
+            ]
+            lines = [line for line in lines if line]
+            if not lines or (
+                len(lines) == 1 and lines[0].upper() == "NONE"
+            ):
+                print(f"{load_name} -> {cur_step}/{all_steps}")
                 continue
-            ans = ans.split("\n") 
-            print(ans)
-            chunk_rows = {"region": [], "date": [], "hour": []}
-            for cur_ans in ans:
-                cur_ans = cur_ans.split(";")
-                if len(cur_ans) == 3:
-                    for column, value in zip(chunk_rows, cur_ans):
-                        chunk_rows[column].append(value)
-                        dict_for_table_out[column].append(value)
 
-            print(cur_chunck)
-            
-            print(f"{load_name} -> {cur_step}/{all_steps}") # Вывод прогресса
-            cur_step += 1
-             
+            for line in lines:
+                parts = [part.strip() for part in line.split(";")]
+                if len(parts) != 3:
+                    raise ValueError(
+                        f"Некорректная строка от модели: {line!r}"
+                    )
+                region, date, hour = parts
+                try:
+                    parsed_date = pd.Timestamp(date).strftime("%Y-%m-%d")
+                    parsed_hour = int(hour)
+                except (TypeError, ValueError) as exc:
+                    raise ValueError(
+                        f"Некорректная дата или час от модели: {line!r}"
+                    ) from exc
+                if not 0 <= parsed_hour <= 23:
+                    raise ValueError(
+                        f"Час от модели вне диапазона 0–23: {line!r}"
+                    )
+                dict_for_table_out["region"].append(region)
+                dict_for_table_out["date"].append(parsed_date)
+                dict_for_table_out["hour"].append(parsed_hour)
+
+            print(f"{load_name} -> {cur_step}/{all_steps}")
+
         table_out = pd.DataFrame(dict_for_table_out)
-        return table_out
-
-
-
-class GettingGlobalAttackLags:  # Лаги атак на час раньше
-
-    def __init__(self):
-        # Промежутки времени для расчёта количества атак
-        self.windows = {
-            "6h": 6,
-            "12h": 12,
-            "1d": 24,
-            "2d": 48,
-            "3d": 72,
-            "7d": 168,
-            "30d": 720
-        }
-
-        # Длина интервала для определения тренда атак
-        self.trend_interval = 3
-
-    def add_global_attack_counts(self, df, target):
-        df = df.copy()
-        target = target.copy()
-
-        # В таргете час называется time,
-        # а в основном наборе данных — hour
-        if "hour" not in target.columns and "time" in target.columns:
-            target = target.rename(columns={"time": "hour"})
-
-        # Приводим часы к целым числам
-        df["hour"] = pd.to_numeric(df["hour"]).astype(int)
-        target["hour"] = pd.to_numeric(target["hour"]).astype(int)
-
-        # Собираем дату и час в единый временной показатель
-        df["_dt"] = (
-            pd.to_datetime(df["date"], format="%Y-%m-%d").dt.normalize()
-            + pd.to_timedelta(df["hour"], unit="h")
+        table_out = _normalize_hour_keys(
+            table_out,
+            "target",
+            deduplicate=True,
         )
-
-        target["_dt"] = (
-            pd.to_datetime(target["date"], format="%Y-%m-%d").dt.normalize()
-            + pd.to_timedelta(target["hour"], unit="h")
+        target_hour = self._normalize_past_hour(past_hour)
+        target_dt = (
+            pd.to_datetime(table_out["date"])
+            + pd.to_timedelta(table_out["hour"], unit="h")
         )
-
-        # Считаем количество строк таргета в каждом часу.
-        # Повторяющиеся строки не удаляем!
-        hourly_counts = (
-            target.groupby("_dt")["alert"]
-            .sum()
-        )
-
-        # Создаём непрерывную почасовую шкалу
-        start = min(df["_dt"].min(), target["_dt"].min())
-        end = df["_dt"].max()
-
-        all_hours = pd.date_range(
-            start=start,
-            end=end,
-            freq="h"
-        )
-
-        # Часы без атак считаем нулевыми
-        hourly_counts = hourly_counts.reindex(
-            all_hours,
-            fill_value=0
-        )
-
-        # Расчёт количества атак до соответствующего часа
-        previous_counts = hourly_counts.shift(1)
-
-        # Рассчитываем лаги
-        for name, window in self.windows.items():
-
-            rolling_counts = previous_counts.rolling(
-                window=window,
-                min_periods=window
-            ).sum()
-
-            # Для каждой строки ищем значение,
-            # которое старый класс рассчитал бы часом раньше
-            lookup_dt = df["_dt"] 
-
-            df[f"global_alerts_{name}"] = lookup_dt.map(
-                rolling_counts
+        table_out = table_out.loc[
+            target_dt.ge(target_hour.replace(tzinfo=None))
+            & target_dt.lt(
+                target_hour.replace(tzinfo=None) + timedelta(hours=1)
             )
+        ]
+        return table_out.drop_duplicates(KEY_COLUMNS).reset_index(drop=True)
 
-        df = df.drop(columns=["_dt"])
-
-        return df
-
-    def add_global_attack_trend(self, df, target):
-        df = df.copy()
-        target = target.copy()
-
-        # В исходном таргете час может называться time
-        if "hour" not in target.columns and "time" in target.columns:
-            target = target.rename(columns={"time": "hour"})
-
-        df["hour"] = pd.to_numeric(df["hour"]).astype(int)
-        target["hour"] = pd.to_numeric(target["hour"]).astype(int)
-
-        # Объединяем дату и час
-        df["_dt"] = (
-            pd.to_datetime(df["date"], format="%Y-%m-%d").dt.normalize()
-            + pd.to_timedelta(df["hour"], unit="h")
+    @staticmethod
+    def _normalize_past_hour(past_hour):
+        timezone = ZoneInfo("Europe/Moscow")
+        if not isinstance(past_hour, (datetime, pd.Timestamp)):
+            raise TypeError("past_hour должен быть datetime или Timestamp")
+        if past_hour.tzinfo is None:
+            past_hour = past_hour.replace(tzinfo=timezone)
+        else:
+            past_hour = past_hour.astimezone(timezone)
+        return past_hour.replace(
+            minute=0,
+            second=0,
+            microsecond=0,
         )
 
-        target["_dt"] = (
-            pd.to_datetime(target["date"], format="%Y-%m-%d").dt.normalize()
-            + pd.to_timedelta(target["hour"], unit="h")
-        )
-
-        # Считаем количество атак по часам
-        hourly_counts = (
-            target.groupby("_dt")["alert"]
-            .sum()
-        )
-
-        # Создаём непрерывную почасовую шкалу
-        start = min(df["_dt"].min(), target["_dt"].min())
-        end = df["_dt"].max()
-
-        all_hours = pd.date_range(
-            start=start,
-            end=end,
-            freq="h"
-        )
-
-        hourly_counts = hourly_counts.reindex(
-            all_hours,
-            fill_value=0
-        )
-
-        # Отодвигаем подсчёт на один час назад
-        previous_counts = hourly_counts.shift(1)
-
-        # Последние 3 завершённых часа
-        recent_counts = previous_counts.rolling(
-            window=self.trend_interval,
-            min_periods=self.trend_interval
-        ).sum()
-
-        # Предыдущие 3 завершённых часа
-        earlier_counts = hourly_counts.shift(
-            self.trend_interval + 1
-        ).rolling(
-            window=self.trend_interval,
-            min_periods=self.trend_interval
-        ).sum()
-
-        # Разница между интервалами
-        trend = recent_counts - earlier_counts
-
-        # Ищем тренд, рассчитанный на час раньше
-        lookup_dt = df["_dt"]
-
-        df["global_attack_trend_3h"] = lookup_dt.map(trend)
-
-        df = df.drop(columns=["_dt"])
-
-        return df
-
-    def output(self, df, target):
-        out = self.add_global_attack_counts(df, target)
-
-        out = self.add_global_attack_trend(out, target)
-
-        return out
-
-    
-# if __name__ == "__main__":
-#     data_set_1h = Getting1hDataSet()
-#     OUTPUT = data_set_1h.main()
-#     print(OUTPUT)
+if __name__ == "__main__":
+    data_set_1h = Getting1hDataSet()
+    OUTPUT = data_set_1h.main()
+    OUTPUT.to_csv(STABLE_DATA_DIR / "1h_lags.csv", index=False)
+    print(OUTPUT)
