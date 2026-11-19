@@ -17,10 +17,10 @@ if __name__ == "__main__":
         print("")
     
         if ans == 1:
-            script = BASE_DIR / "backend" / "pipeline" / "!_get_input_ds.py"
+            script = BASE_DIR / "pipeline" / "!_get_input_ds.py"
             subprocess.run([sys.executable, str(script)], cwd=BASE_DIR, check=True)
         elif ans == 2:
-            script = BASE_DIR / "backend" / "model" / "!_initial_training.py"
+            script = BASE_DIR / "model" / "!_initial_training.py"
             subprocess.run([sys.executable, str(script)], cwd=BASE_DIR, check=True)
         else:
             print("Что-то не то написали...")

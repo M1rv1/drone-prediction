@@ -180,7 +180,6 @@ class BaseModel:
             if (y_test == 1).sum()
             else None
         )
-        predicted_positive_weight = w_test[predicted_positive].sum()
 
         baseline_prauc = (y_test * w_test).sum() / w_test.sum()
         delta = test_prauc - baseline_prauc
@@ -280,7 +279,7 @@ if __name__ == "__main__":
         depth = 7 # 6 7 8
         l2_leaf_reg = 7 # 3 7 10
         early_stopping_rounds = 600 # меньше просто или чуть чуть больше
-        iterations = 10000 # ну не сильно надо менять
+        iterations = 600 # ну не сильно надо менять
         learning_rate = 0.01
         model.start_training(depth, l2_leaf_reg, early_stopping_rounds, iterations, learning_rate)
         print("="*50)
