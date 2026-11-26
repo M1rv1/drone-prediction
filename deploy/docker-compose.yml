@@ -1,0 +1,46 @@
+services:
+  drone-api:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    container_name: drone-api
+    restart: unless-stopped
+    env_file:
+      - ../backend/.env
+    volumes:
+      # Database persistence
+      - ../!DB:/app/!DB
+      # Model persistence
+      - ../backend/model:/app/backend/model
+      # Stable data and weather/Telegram caches
+      - ../backend/!stabledata:/app/backend/!stabledata
+    environment:
+      - TZ=Europe/Moscow
+      - DB_PATH=/app/!DB/DataBase.duckdb
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/v1/health')"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  drone-frontend:
+    build:
+      context: ../frontend
+      dockerfile: Dockerfile
+    container_name: drone-frontend
+    restart: unless-stopped
+    ports:
+      - "${FRONTEND_PORT:-3000}:80"
+    depends_on:
+      drone-api:
+        condition: service_healthy
+
+networks:
+  default:
+    name: drone-prediction-network

@@ -1,0 +1,169 @@
+:root {
+  color-scheme: dark;
+  font-family: Inter, "Segoe UI", sans-serif;
+  background: #101a2b;
+  color: #eef4ff;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  min-width: 320px;
+  margin: 0;
+}
+
+button {
+  font: inherit;
+}
+
+.page {
+  width: min(100% - 40px, 1440px);
+  margin: 0 auto;
+  padding: 48px 0;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  margin-bottom: 32px;
+}
+
+.eyebrow {
+  margin: 0 0 10px;
+  color: #7ca8ff;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+h1 {
+  margin: 0;
+  font-size: clamp(26px, 4vw, 38px);
+  letter-spacing: -0.04em;
+}
+
+.subtitle {
+  margin: 10px 0 0;
+  color: #a7b5ca;
+}
+
+.refresh-button {
+  flex: 0 0 auto;
+  padding: 11px 16px;
+  border: 1px solid #344763;
+  border-radius: 10px;
+  background: #192840;
+  color: #eef4ff;
+  cursor: pointer;
+}
+
+.refresh-button:hover {
+  background: #243855;
+}
+
+.predictions {
+  display: flex;
+  gap: 14px;
+  min-height: 150px;
+  overflow-x: auto;
+  padding: 4px 2px 18px;
+  scrollbar-color: #405878 #18263b;
+  scrollbar-width: thin;
+}
+
+.prediction {
+  display: flex;
+  flex: 0 0 210px;
+  flex-direction: column;
+  justify-content: space-between;
+  min-height: 132px;
+  padding: 18px;
+  border: 1px solid #2b3c55;
+  border-radius: 14px;
+  background: #17243a;
+}
+
+.region {
+  color: #bdcbe0;
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+.probability {
+  margin-top: 20px;
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: -0.04em;
+}
+
+.risk {
+  align-self: flex-start;
+  margin-top: 8px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.risk-low {
+  background: #153d35;
+  color: #78e0bb;
+}
+
+.risk-medium {
+  background: #48391c;
+  color: #ffd27b;
+}
+
+.risk-high {
+  background: #4a252d;
+  color: #ff9aa7;
+}
+
+.message {
+  margin: 0;
+  color: #a7b5ca;
+}
+
+.message-error {
+  color: #ff9aa7;
+}
+
+.footer {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  margin-top: 14px;
+  color: #8292aa;
+  font-size: 12px;
+}
+
+@media (max-width: 600px) {
+  .page {
+    width: min(100% - 28px, 1440px);
+    padding: 30px 0;
+  }
+
+  .header {
+    align-items: flex-start;
+  }
+
+  .refresh-button {
+    padding: 9px 11px;
+  }
+
+  .prediction {
+    flex-basis: 180px;
+  }
+
+  .footer {
+    flex-direction: column;
+  }
+}

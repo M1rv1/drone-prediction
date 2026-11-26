@@ -604,28 +604,40 @@ class TimeLunarFeatures:       #ЕГОРЧИК Помидоррчик делал
 #ПОГОДНЫЕ ПРИЗНАКИ
 # Спецификации переменных Open-Meteo; индексы соответствуют порядку в hourly_vars.
 _SURFACE_SPEC = [
-    (0, "temperature_2m", "plain"), (1, "relative_humidity_2m", "plain"),
-    (2, "surface_pressure", "plain"), (3, "cloud_cover", "plain"),
-    (4, "precipitation", "plain"), (5, "rain", "plain"),
-    (6, "snowfall", "plain"), (7, "weather_code", "plain"),
-    (8, "wind_speed_10m", "plain"), (9, "wind_direction_10m", "trig"),
-    (10, "wind_speed_100m", "plain"), (11, "wind_direction_100m", "trig"),
+    (0, "temperature_2m", "temperature", "plain"),
+    (1, "relative_humidity_2m", "humidity", "plain"),
+    (2, "surface_pressure", "pressure", "plain"),
+    (3, "cloud_cover", "cloud_cover", "plain"),
+    (4, "precipitation", "precipitation", "plain"),
+    (5, "rain", "rain", "plain"),
+    (6, "snowfall", "snowfall", "plain"),
+    (7, "weather_code", "weather_code", "plain"),
+    (8, "wind_speed_10m", "wind_speed_10m", "plain"),
+    (9, "wind_direction_10m", "wind_dir_10m", "trig"),
+    (10, "wind_speed_100m", "wind_speed_100m", "plain"),
+    (11, "wind_direction_100m", "wind_dir_100m", "trig"),
 ]
 _UPPER_SPEC = [
-    (0, "wind_speed_950hPa", "plain"), (1, "wind_direction_950hPa", "trig"),
-    (2, "geopotential_height_950hPa", "plain"), (3, "wind_speed_900hPa", "plain"),
-    (4, "wind_direction_900hPa", "trig"), (5, "geopotential_height_900hPa", "plain"),
+    (0, "wind_speed_950hPa", "wind_speed_500m", "plain"),
+    (1, "wind_direction_950hPa", "wind_direction_500m", "trig"),
+    (2, "geopotential_height_950hPa", "geopotential_height_950hPa", "plain"),
+    (3, "wind_speed_900hPa", "wind_speed_1000m", "plain"),
+    (4, "wind_direction_900hPa", "wind_direction_1000m", "trig"),
+    (5, "geopotential_height_900hPa", "geopotential_height_900hPa", "plain"),
 ]
 
 
 def _template_columns(spec):
     columns = []
-    for _, name, transform in spec:
+    for _, _, output_name, transform in spec:
         for point_idx in range(1, 4):
             if transform == "trig":
-                columns.extend([f"{name}_{point_idx}_cos", f"{name}_{point_idx}_sin"])
+                columns.extend([
+                    f"{output_name}_{point_idx}_cos",
+                    f"{output_name}_{point_idx}_sin",
+                ])
             else:
-                columns.append(f"{name}_{point_idx}")
+                columns.append(f"{output_name}_{point_idx}")
     return columns
 
 class WeatherFeatures:
@@ -656,7 +668,7 @@ class WeatherFeatures:
         # 900 секунд — срок хранения ответа в локальном кэше,
         # а не период обновления прогноза Open-Meteo.
         cache_session = requests_cache.CachedSession(
-            ".weather_cache",
+            str(STABLE_DATA_DIR / "weather_cache_hourly"),
             expire_after=900,
         )
         retry_session = retry(
@@ -818,24 +830,24 @@ class WeatherFeatures:
             "hour": times.hour,
         }
 
-        for var_idx, name, transform in spec:
+        for var_idx, api_name, output_name, transform in spec:
             values = np.asarray(
                 hourly.Variables(var_idx).ValuesAsNumpy()
             )
 
             if len(values) != len(times):
                 raise ValueError(
-                    f"{region}, точка {point_idx}, признак {name}: "
+                    f"{region}, точка {point_idx}, признак {api_name}: "
                     f"длина массива ({len(values)}) не совпадает "
                     f"с количеством временных меток ({len(times)})."
                 )
 
             if transform == "trig":
                 radians = np.deg2rad(values)
-                data[f"{name}_{point_idx}_cos"] = np.cos(radians)
-                data[f"{name}_{point_idx}_sin"] = np.sin(radians)
+                data[f"{output_name}_{point_idx}_cos"] = np.cos(radians)
+                data[f"{output_name}_{point_idx}_sin"] = np.sin(radians)
             else:
-                data[f"{name}_{point_idx}"] = values
+                data[f"{output_name}_{point_idx}"] = values
 
         return pd.DataFrame(data)
 

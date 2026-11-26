@@ -22,8 +22,11 @@ def create_bd(frame: pd.DataFrame, db_path=None):
 
 class DataBase:
     def __init__(self):
-        self.con = duckdb.connect("AirPrediction//!DB//DataBase.duckdb") 
-        self.df_from_actual_csv = pd.read_csv("AirPrediction//!DB//!FINAL_FEATURES.csv", encoding="utf-8-sig")
+        project_dir = Path(__file__).resolve().parents[2]
+        db_path = project_dir / "!DB" / "DataBase.duckdb"
+        features_path = project_dir / "!DB" / "!FINAL_FEATURES.csv"
+        self.con = duckdb.connect(str(db_path))
+        self.df_from_actual_csv = pd.read_csv(features_path, encoding="utf-8-sig")
         
     def get_batch_db_24h(self):
         self.con.register("batch_df", self.df_from_actual_csv)
