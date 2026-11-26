@@ -20,9 +20,11 @@ from telethon import TelegramClient
 from pyproj import Geod
 from collections import defaultdict
 
+from backend.config import settings
+
 
 # Загружаем исходный класс Миши
-source = Path(__file__).with_name("!_get_input_ds.py")
+source = Path(__file__).with_name("get_input_ds.py")
 spec = importlib.util.spec_from_file_location("input_ds", source)
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
@@ -32,7 +34,7 @@ GettingLunarIllumination = module.GettingLunarIllumination
 STABLE_DATA_DIR = Path(__file__).resolve().parents[1] / "!stabledata"
 HORISON = 20
 
-DB_PATH = Path(__file__).resolve().parents[2] / "!DB" / "DataBase.duckdb"
+DB_PATH = settings.db_path
 MOSCOW_TZ = ZoneInfo("Europe/Moscow")
 
 
@@ -63,6 +65,76 @@ def _as_moscow_hour(value):
     if timestamp.tzinfo is not None:
         timestamp = timestamp.tz_convert(MOSCOW_TZ).tz_localize(None)
     return timestamp.floor("h")
+
+
+def _update_ready_targets(connection):
+    """Fill null labels only when all following horizon hours are present."""
+    target_column = f"will_start_next_{HORISON}h"
+
+    connection.execute(
+        f"""
+        WITH actual_hours AS (
+            SELECT
+                region,
+                CAST(date AS TIMESTAMP)
+                    + CAST(hour AS BIGINT) * INTERVAL '1 hour' AS dt,
+                COALESCE(alert, 0) AS alert,
+                "{target_column}" AS target_value
+            FROM actual
+        ),
+        ordered_events AS (
+            SELECT
+                region,
+                dt,
+                LAG(dt) OVER (
+                    PARTITION BY region
+                    ORDER BY dt
+                ) AS previous_event_dt
+            FROM actual_hours
+            WHERE alert > 0
+        ),
+        event_starts AS (
+            SELECT region, dt
+            FROM ordered_events
+            WHERE previous_event_dt IS NULL
+                OR dt - previous_event_dt > INTERVAL '3 hours'
+        ),
+        ready_labels AS (
+            SELECT
+                source_row.region,
+                source_row.dt,
+                CASE
+                    WHEN COUNT(DISTINCT future_row.dt) = {HORISON}
+                    THEN CASE
+                        WHEN COUNT(DISTINCT event_start.dt) > 0 THEN 1
+                        ELSE 0
+                    END
+                    ELSE NULL
+                END AS target_value
+            FROM actual_hours AS source_row
+            LEFT JOIN actual_hours AS future_row
+                ON future_row.region = source_row.region
+                AND future_row.dt > source_row.dt
+                AND future_row.dt <= source_row.dt
+                    + INTERVAL '{HORISON} hours'
+            LEFT JOIN event_starts AS event_start
+                ON event_start.region = source_row.region
+                AND event_start.dt > source_row.dt
+                AND event_start.dt <= source_row.dt
+                    + INTERVAL '{HORISON} hours'
+            WHERE source_row.target_value IS NULL
+            GROUP BY source_row.region, source_row.dt
+        )
+        UPDATE actual AS stored
+        SET "{target_column}" = ready_labels.target_value
+        FROM ready_labels
+        WHERE ready_labels.target_value IS NOT NULL
+            AND stored.region = ready_labels.region
+            AND CAST(stored.date AS TIMESTAMP)
+                + CAST(stored.hour AS BIGINT) * INTERVAL '1 hour'
+                = ready_labels.dt
+        """
+    )
 
 
 def _append_actual_rows(frame, db_path=DB_PATH):
@@ -114,6 +186,11 @@ def _append_actual_rows(frame, db_path=DB_PATH):
                     "PRAGMA table_info('actual')"
                 ).fetchall()
             ]
+            target_column = f"will_start_next_{HORISON}h"
+            if target_column not in existing_columns:
+                raise ValueError(
+                    f"В actual отсутствует столбец таргета {target_column!r}"
+                )
             if "exp_time_weight" not in existing_columns:
                 connection.execute(
                     "ALTER TABLE actual "
@@ -180,6 +257,7 @@ def _append_actual_rows(frame, db_path=DB_PATH):
             """,
             [reference_time],
         )
+        _update_ready_targets(connection)
         connection.execute("COMMIT")
         transaction_active = False
     except Exception:
@@ -259,10 +337,16 @@ def _load_actual_events(start_date, history_hours, db_path=DB_PATH, regions=None
 class GetDodepDS:
     keys = ["region", "date", "hour"]
 
-    def main(self):
-        start, end = _get_default_period()
-        start_local = _as_moscow_hour(start)
-        end_local = _as_moscow_hour(end)
+    def main(self, start_date=None, end_exclusive=None):
+        if start_date is None or end_exclusive is None:
+            default_start, default_end = _get_default_period()
+            if start_date is None:
+                start_date = default_start
+            if end_exclusive is None:
+                end_exclusive = default_end
+
+        start_local = _as_moscow_hour(start_date)
+        end_local = _as_moscow_hour(end_exclusive)
 
         if start_local >= end_local:
             raise ValueError(
@@ -386,9 +470,19 @@ class GetDodepDS:
             validate="one_to_one",
         )
         output["alert"] = output["alert"].fillna(0).astype("int8")
-
+        output = self.add_cyclic(output)
         return self.add_target_to_features(output, table_of_target)
-
+    
+    def add_cyclic(self, df):
+        dt = pd.to_datetime(df["date"]) + pd.to_timedelta(df["hour"], unit="h")   
+        df["hour_sin"] = np.sin(2 * np.pi * df["hour"] / 24)
+        df["hour_cos"] = np.cos(2 * np.pi * df["hour"] / 24)
+        df["weekday_sin"] = np.sin(2 * np.pi * dt.dt.dayofweek / 7)
+        df["weekday_cos"] = np.cos(2 * np.pi * dt.dt.dayofweek / 7) # день недели
+        df["season_sin"] = np.sin(2 * np.pi * dt.dt.dayofyear / 365.25)
+        df["season_cos"] = np.cos(2 * np.pi * dt.dt.dayofyear / 365.25)# время года
+        return df 
+    
     def _merge_tables(self, base, tables):
         output = self._validate_table(base, "lunar")
         for name, table in tables:
@@ -2842,5 +2936,4 @@ class GettingNeighborsValues:
 if __name__ == "__main__":
     data_set_dodep = GetDodepDS()
     OUTPUT = _append_actual_rows(data_set_dodep.main())
-    OUTPUT.to_csv(STABLE_DATA_DIR / "dodep_lags.csv", index=False)
     print(OUTPUT)

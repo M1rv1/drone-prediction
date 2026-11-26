@@ -1,96 +1,463 @@
-# AirAlertPrediction
+# drone prediction
 
----
+Проект для прогнозирования появления воздушной опасности со стороны БПЛА по регионам Российской Федерации на ближайшие 20 часов.
 
-## Как вводить изменения в общую прогу через этот GitHub?
+Платформа состоит из backend-сервиса на FastAPI, модели CatBoost, базы DuckDB и веб-интерфейса тепловой карты.
 
-1) *Сначала нужно сделать клон проекта в вашей какой-то дериктории*:
+- API: `http://localhost:8000`
+- Документация Swagger: `http://localhost:8000/docs`
+- Документация ReDoc: `http://localhost:8000/redoc`
+- Фронтенд в Docker: порт `3000` по умолчанию
 
-   Надо просто ввести просто это:
-   `git clone https://github.com/M1rv1/AirPrediction.git`
-2) *Потом нужно создать branch*:
+## Возможности
 
-   **Branch** - это просто разные ответвления в изменениях основной проги в main branch. Несколько людей могут работать в одном branch, но в это смысла у нас тут нет.
+- почасовое получение признаков;
+- прогноз вероятности угрозы для регионов;
+- автоматическое сохранение прогнозов в DuckDB;
+- почасовый запуск фонового пайплайна;
+- ежедневная проверка качества модели;
+- еженедельное принудительное переобучение;
+- REST API для карты и мониторинга;
+- запуск через Docker Compose;
+- хранение базы, модели и постоянных данных вне Docker-образа.
 
-   Чтобы посмотерть уже созданные branches:
+## Структура проекта
 
-   `git branch`
+```text
+drone-prediction/
+|-- !DB/                         # файлы DuckDB
+|-- backend/
+|   |-- api/                     # REST-маршруты и схемы ответов
+|   |-- db/                      # подключение и миграции DuckDB
+|   |-- model/                   # модель CatBoost и порог классификации
+|   |-- orchestrator/            # почасовый цикл и переобучение
+|   |-- pipeline/                # сбор признаков и исторических данных
+|   |-- !stabledata/             # постоянные данные, кэш и сессии
+|   |-- config.py                # настройки приложения
+|   |-- main.py                  # точка входа FastAPI
+|   `-- requirements.txt         # Python-зависимости
+|-- deploy/
+|   |-- Dockerfile
+|   |-- docker-compose.yml
+|   |-- nginx.conf
+|   `-- drone-prediction.service
+`-- frontend/
+    |-- Dockerfile
+    |-- app.js
+    |-- index.html
+    `-- styles.css
+```
 
-   Чтобы это создать или войти в него просто впишите:
-   `git checkout -B your_name/your_work`
+## Требования
 
-   Например: `git checkout -B misha/M_work`
+### Локальный запуск
 
-   Тут не такой большой проект, поэтому после названия можете не писать ничего конкретного
-3) *Теперь можно вносить изменения и тп*:
+- Python 3.12 или новее;
+- `pip`;
+- зависимости из `backend/requirements.txt`;
+- доступ к Telegram API и OpenAI-совместимому API;
+- доступ к Open-Meteo.
 
-   Вы типо что-то сделали (создали новый файл или изменили нынешний)
+Для обучения на GPU нужна видеокарта NVIDIA и совместимые драйверы. Для запуска без GPU задайте `CATBOOST_TASK_TYPE=CPU`.
 
-   `git status` - это просто посмотереть какие изменния ты ввел и посмотреть сохранил ли ты их
+### Docker
 
-   `git add файл` - вы типо добавили файл в очередь на добавление в commit. Можете добалять не все файлы, где сделали изменения
+- Docker Engine;
+- Docker Compose v2;
+- переменная `FRONTEND_PORT` необязательна.
 
-   `git commit -am "описание коммита"` - вы подверждаете коммит и описываете
+## Быстрый запуск
 
-   `git push origin твой_branch` - вы закидываете это на гит для подтвеждения
+Выполнять команды из корня проекта.
 
-   Потом вы заходите в гит и подтверждаете commit в main branch от вашего branch
+### Локально в Windows
 
-*Как быстрее это делать*:
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install -r backend\requirements.txt
+python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
+```
 
-`git add -A` - сначала все добавляем в очередь
+### Через Docker
 
-`git commit -m "описание коммита"` - ну и коммит сам	
+```powershell
+docker compose -f deploy/docker-compose.yml up -d --build
+```
 
-`git push origin твой_branch` - закидываете в branch свой
- 
-1) *Как получать файлы из основого main branch*
+Проверка сервисов:
 
-   `git fetch origin` - скачивание всего акутального с сервера
+```powershell
+docker compose -f deploy/docker-compose.yml ps
+curl http://localhost:8000/api/v1/health
+```
 
-   `git merge origin/main` - объединение всего с сервера на ваш branch
+Остановка:
 
----
+```powershell
+docker compose -f deploy/docker-compose.yml down
+```
 
-## Общие правила написания классов там и тп
+## Настройки
 
-1. *Переменные (Variables)*
+Настройки загружаются из `backend/.env`. Файл `.env` не должен попадать в Git.
 
-- Для переменных обычно используется snake_case (змеиный регистр).
-- Все буквы строчные.
-- Слова разделяются нижним подчеркиванием.
+```env
+API_ID_TG=
+API_HASH_TG=
+OPENAI_API_KEY=
+OPENAI_BASE_URL=
+OPENAI_MODEL=gpt-6-luna
+DB_PATH=C:\абсолютный\путь\к\проекту\!DB\DataBase.duckdb
 
-Примеры: user_age, file_path, total_sum.
+CATBOOST_TASK_TYPE=GPU
+CATBOOST_DEVICES=0
 
-2. *Функции и методы (Functions / Methods)*
+RISK_LOW_THRESHOLD=0.3
+RISK_MEDIUM_THRESHOLD=0.6
+```
 
-- Функции также пишутся в snake_case.
-- В названии должен быть заложен смысл того, что делает функция (чаще всего это глагол).
+Основные параметры:
 
-Примеры: get_user_data(), calculate_average(), remove_directory().
+| Параметр | Значение по умолчанию | Назначение |
+|---|---:|---|
+| `DB_PATH` | `!DB/DataBase.duckdb` | Путь к базе DuckDB |
+| `API_ID_TG` | нет | Telegram API ID |
+| `API_HASH_TG` | нет | Telegram API hash |
+| `OPENAI_API_KEY` | нет | Ключ OpenAI-совместимого API |
+| `OPENAI_MODEL` | `gpt-6-luna` | Модель для обработки Telegram-текстов |
+| `HORIZON_HOURS` | `20` | Горизонт прогнозирования |
+| `TARGET_COL` | `will_start_next_20h` | Имя целевой переменной |
+| `CATBOOST_TASK_TYPE` | `GPU` | Устройство CatBoost: `GPU` или `CPU` |
+| `CATBOOST_DEVICES` | `0` | Номер GPU |
+| `HOURLY_CYCLE_MINUTE` | `5` | Минута запуска почасового пайплайна |
+| `DAILY_RETRAIN_HOUR` | `3` | Час ежедневной проверки переобучения |
+| `WEEKLY_RETRAIN_DAY` | `0` | День недельного переобучения, понедельник = `0` |
+| `WEEKLY_RETRAIN_HOUR` | `4` | Час недельного переобучения |
+| `RISK_LOW_THRESHOLD` | `0.3` | Верхняя граница уровня `low` |
+| `RISK_MEDIUM_THRESHOLD` | `0.6` | Верхняя граница уровня `medium` |
+| `WEATHER_CACHE_EXPIRE_SECONDS` | `900` | Время жизни кэша погоды |
 
-Если метод или переменная предназначены только для внутреннего использования внутри класса/модуля, перед названием ставится одно нижнее подчеркивание: _internal_method().
+Не сохранять в репозиторий ключи, Telegram-сессии и файлы базы данных.
 
-3. *Классы (Classes)*
+## Запуск и жизненный цикл
 
-- Для классов используется PascalCase (иногда называют UpperCamelCase).
-- `Каждое слово начинается с заглавной буквы.
-- Без нижних подчеркиваний между словами.
-- Название должно быть существительным, обозначающим объект.
+При запуске backend:
 
-Примеры: DatabaseConnection, DataParser, NeuralNetwork.
+1. создаёт необходимые таблицы DuckDB;
+2. собирает исторические признаки, если таблица `actual` пуста;
+3. обучает начальную модель, если отсутствуют файл модели или порога;
+4. догружает свежие данные;
+5. запускает планировщик задач.
 
-4. *Константы (Constants)*
+| Задача | Расписание по Москве | Назначение |
+|---|---|---|
+| `hourly_cycle` | каждый час в минуту `05` | обновление признаков, оценка прогнозов и создание новых |
+| `daily_retrain_check` | ежедневно в `03:00` | проверка качества и условное переобучение |
+| `weekly_retrain` | понедельник в `04:00` | принудительное переобучение |
 
-- Переменные, значения которых не должны меняться в ходе выполнения программы, пишутся в UPPER_SNAKE_CASE.
-- Все буквы заглавные, слова через нижнее подчеркивание.
+## Ручные операции
 
-Примеры: MAX_RETRIES = 5, DEFAULT_TIMEOUT = 10, PI = 3.14.
+Выполнять из корня проекта.
 
----
+### Почасовой цикл
 
-## Какая структура файловая и тп
+```powershell
+python -m backend.orchestrator.hourly_cycle --force
+```
 
-<img width="706" height="274" alt="Screenshot 2026-09-20 at 15 35 29" src="https://github.com/user-attachments/assets/fcc06cc6-6ca6-4eeb-9e1d-15b2ba1c45a7" />
+### Переобучение
 
----
+```powershell
+python -m backend.orchestrator.retrain --force
+```
+
+Без `--force` переобучение выполняется по настроенным проверкам качества и расписанию.
+
+### Догрузка недавних данных
+
+```powershell
+python -m backend.orchestrator.append_recent
+```
+
+Для тестирования и восстановления можно использовать административные методы:
+
+- `POST /admin/trigger-hourly`;
+- `POST /admin/trigger-retrain?force=true`;
+- `POST /admin/trigger-append-recent`;
+- `GET /admin/scheduler/jobs`.
+
+Перед публикацией API в интернет административные методы нужно закрыть авторизацией или убрать.
+
+## Pipeline прогнозирования
+
+Основная целевая переменная: `will_start_next_20h`.
+
+Она принимает значение `1`, если в регионе считается начавшейся угроза после периода не менее трех часов без прежних событий. Целевая переменная строится на основе данных Telegram.
+
+Признаки формируются из:
+
+- погодных данных Open-Meteo;
+- данных об тревогах за разные временные интервалы;
+- географии и соседних регионов;
+- лунной фазы и освещенности;
+- календарных признаков;
+- экспоненциальных весов по времени.
+
+Постоянные данные находятся в `backend/!stabledata/`:
+
+- справочники регионов;
+- соседние регионы и географические данные;
+- файл эфемерид `de421.bsp`;
+- кэш погоды;
+- Telegram-сессия;
+- журналы и промежуточные данные.
+
+Docker Compose монтирует `backend/!stabledata/` внутрь контейнера как `/app/backend/!stabledata`, поэтому данные сохраняются при пересборке образа.
+
+### Модель
+
+- файл модели: `backend/model/air_prediction_will_start_next_20h.cbm`;
+- порог классификации: `backend/model/threshold_will_start_next_20h.json`.
+
+При переобучении эти файлы должны оставаться синхронизированными.
+
+Из обучения исключены четыре приграничных региона:
+
+- Белгородская область;
+- Краснодарский край;
+- Ростовская область;
+- Воронежская область.
+
+Признаки для них всё равно могут рассчитываться и попадать в результаты API.
+
+## База данных DuckDB
+
+Основной файл базы: `!DB/DataBase.duckdb`.
+
+### Таблица `actual`
+
+Содержит обучающую выборку и актуальные признаки.
+
+Первичный ключ:
+
+```text
+(region, date, hour)
+```
+
+Основные поля:
+
+| Поле | Тип | Назначение |
+|---|---|---|
+| `region` | `VARCHAR` | Название региона |
+| `date` | `DATE` | Дата по Москве |
+| `hour` | `BIGINT` | Час от `0` до `23` |
+| `alert` | `INT8` | Факт опасности |
+| `will_start_next_20h` | `INT8` | Целевая переменная |
+| `exp_time_weight` | `DOUBLE` | Экспоненциальный вес строки |
+
+Дополнительные признаки добавляются pipeline динамически.
+
+### Таблица `predictions`
+
+Хранит прогнозы для тепловой карты.
+
+Первичный ключ:
+
+```text
+(region, forecast_date, forecast_hour, model_version)
+```
+
+Вероятность находится в диапазоне от `0` до `1` и обозначает вероятность начала опасности в следующие 20 часов.
+
+### Таблица `metrics_log`
+
+Хранит метрики качества:
+
+- precision;
+- recall;
+- PR-AUC;
+- пороги модели.
+
+### Таблица `retrain_log`
+
+Хранит историю переобучения: причину запуска, статус, версию модели и тестовые метрики.
+
+## REST API
+
+Базовый префикс: `/api/v1`.
+
+### Получить последние прогнозы
+
+```http
+GET /api/v1/predictions
+```
+
+Если дата и час не указаны, используется самый свежий доступный прогноз.
+
+### Прогноз за конкретное время
+
+```http
+GET /api/v1/predictions?forecast_date=2026-11-26&forecast_hour=12
+```
+
+### Прогноз по одному региону
+
+```http
+GET /api/v1/predictions?forecast_date=2026-11-26&forecast_hour=12&region=Курская%20область
+```
+
+Параметры запроса:
+
+| Параметр | Тип | Назначение |
+|---|---|---|
+| `forecast_date` | `YYYY-MM-DD` | Дата прогнозирования |
+| `forecast_hour` | `0`–`23` | Час прогнозирования |
+| `region` | строка | Точное название региона |
+| `model_version` | строка | Конкретная версия модели |
+
+Пример ответа:
+
+```json
+{
+  "model_version": "20261126_120500",
+  "forecast_for": "2026-11-26T12:00:00+03:00",
+  "predictions": [
+    {
+      "region": "Курская область",
+      "probability": 0.847,
+      "risk_level": "high"
+    }
+  ]
+}
+```
+
+Уровни риска:
+
+- `low` — вероятность ниже `0.3`;
+- `medium` — вероятность от `0.3` до `0.6` без верхней границы;
+- `high` — вероятность от `0.6`.
+
+Другие методы:
+
+| Метод | Назначение |
+|---|---|
+| `GET /` | Информация о сервисе |
+| `GET /api/v1/health` | Состояние базы и последнего прогноза |
+| `GET /api/v1/metrics?window_days=7` | Метрики за окно в днях |
+| `GET /api/v1/retrain/status` | История и статус переобучения |
+| `GET /api/v1/regions` | Список регионов в базе |
+| `GET /docs` | Swagger UI |
+| `GET /redoc` | ReDoc |
+
+## Docker-развертывание
+
+Compose-задача включает два сервиса:
+
+- `drone-api` — backend на порту `8000`;
+- `drone-frontend` — сайт на порту `3000` по умолчанию.
+
+Постоянные каталоги:
+
+| Путь на хосте | Путь в контейнере |
+|---|---|
+| `!DB/` | `/app/!DB` |
+| `backend/model/` | `/app/backend/model` |
+| `backend/!stabledata/` | `/app/backend/!stabledata` |
+
+Сборка и запуск:
+
+```powershell
+docker compose -f deploy/docker-compose.yml up -d --build
+```
+
+Проверка конфигурации:
+
+```powershell
+docker compose -f deploy/docker-compose.yml config --quiet
+```
+
+Просмотр логов:
+
+```powershell
+docker compose -f deploy/docker-compose.yml logs -f drone-api
+```
+
+Изменение порта фронтенда:
+
+```powershell
+$env:FRONTEND_PORT="8080"
+docker compose -f deploy/docker-compose.yml up -d
+```
+
+## Инициализация базы
+
+Инициализация выполняется автоматически при запуске backend. Для ручного запуска:
+
+```powershell
+python -m backend.db.migrations
+```
+
+## Заглушка хостинга сайта на VPS
+
+> Раздел для будущего публикационного окружения. Конфигурация домена, SSL-сертификата и публичных DNS-записей настраивается отдельно.
+
+Планируемая схема:
+
+```text
+Пользователь
+    |
+    | HTTPS
+    v
+Nginx на VPS
+    |-- /           -> frontend-контейнер
+    `-- /api/v1/*   -> drone-api:8000
+```
+
+Текущий репозиторий содержит шаблоны `deploy/nginx.conf` и `deploy/drone-prediction.service`. Перед публикацией нужно заполнить доменное имя, получить сертификат HTTPS и добавить ограничение административных endpoints.
+
+Минимальная проверка после установки на сервере:
+
+```bash
+curl -I https://example-domain.invalid/
+curl https://example-domain.invalid/api/v1/health
+docker compose -f deploy/docker-compose.yml ps
+```
+
+Вместо `example-domain.invalid` следует использовать реальный домен сервиса.
+
+## Мониторинг и устранение проблем
+
+### Проверка health endpoint
+
+```powershell
+curl http://localhost:8000/api/v1/health
+```
+
+Endpoint сообщает состояние базы, наличие последнего прогнозирования и версию модели.
+
+### Предупреждение Compose о `version`
+
+Атрибут `version` в `deploy/docker-compose.yml` не нужен для Docker Compose v2 и должен быть удалён.
+
+### CatBoost не использует GPU
+
+Проверьте драйверы NVIDIA и задайте `CATBOOST_TASK_TYPE=CPU` на CPU-хосте.
+
+### API не возвращает прогнозы
+
+Проверьте:
+
+1. `/api/v1/health`;
+2. таблицу `predictions`;
+3. наличие файла модели и порога;
+4. логи почасового цикла.
+
+### Нет данных Telegram или погоды
+
+Проверьте API-ключи, сетевой доступ, файлы в `backend/!stabledata/` и содержимое кэша погоды.
+
+### Ошибка блокировки DuckDB
+
+Запись в DuckDB должна выполняться в scheduler-пайплайне одним процессом. В REST API следует использовать чтение без записи.

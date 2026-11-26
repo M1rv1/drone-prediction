@@ -25,7 +25,7 @@ from collections import defaultdict
 from pyproj import Geod
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from AirPrediction.backend.database.db_init import create_bd #Создание БД
+from backend.database.db_init import create_bd #Создание БД
 
 STABLE_DATA_DIR = Path(__file__).resolve().parents[1] / "!stabledata"
 

@@ -1,0 +1,33 @@
+[Unit]
+Description=drone prediction Backend
+Documentation=https://github.com/your-org/drone-prediction
+After=network.target
+Wants=network.target
+
+[Service]
+Type=simple
+User=drone-prediction
+Group=drone-prediction
+WorkingDirectory=/opt/drone-prediction
+EnvironmentFile=/opt/drone-prediction/.env
+ExecStart=/opt/drone-prediction/.venv/bin/python -m uvicorn backend.main:app --host 0.0.0.0 --port 8000 --workers 1
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=drone-prediction
+
+# Security hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/drone-prediction
+CapabilityBoundingSet=
+
+# Resource limits (adjust based on your server)
+MemoryLimit=4G
+CPUQuota=200%
+
+[Install]
+WantedBy=multi-user.target

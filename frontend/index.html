@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#101a2b" />
+    <title>Прогнозы drone-prediction</title>
+    <link rel="stylesheet" href="/styles.css" />
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <main class="page">
+      <header class="header">
+        <div>
+          <p class="eyebrow">drone-prediction · прогноз</p>
+          <h1>Предсказания по регионам</h1>
+          <p id="forecast-time" class="subtitle">Загружаем прогноз…</p>
+        </div>
+        <button id="refresh" class="refresh-button" type="button">Обновить</button>
+      </header>
+
+      <section
+        id="predictions"
+        class="predictions"
+        aria-label="Предсказания по регионам"
+        aria-live="polite"
+      >
+        <p id="message" class="message">Загружаем предсказания…</p>
+      </section>
+
+      <footer class="footer">
+        <span id="model-version"></span>
+        <span>Обновление почти каждую минуту</span>
+      </footer>
+    </main>
+  </body>
+</html>

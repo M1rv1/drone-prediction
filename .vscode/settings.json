@@ -1,0 +1,12 @@
+{
+    "duckdb.databases": [
+        {
+            "alias": "DataBase",
+            "type": "file",
+            "path": "${workspaceFolder}\\!DB\\DataBase.duckdb",
+            "attached": false
+        }
+    ],
+    "duckdb.defaultDatabase": "DataBase",
+    "python-envs.defaultEnvManager": "ms-python.python:system"
+}
