@@ -2,6 +2,7 @@
 Compare two CatBoost models on the same time period and test rows.
 
 Example:
+    # These artifact names are for HORIZON_HOURS=20.
     py -3.14 -m backend.model.compare_models `
     --old backend/model/air_prediction_will_start_next_20h.cbm `
     --old-threshold backend/model/threshold_will_start_next_20h.json `
@@ -59,6 +60,7 @@ def evaluate(
             "exp_time_weight",
             "alert",
         ]
+        and not column.startswith("will_start_next_")
     ]
     test_pool = Pool(
         test_df[features],

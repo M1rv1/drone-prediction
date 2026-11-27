@@ -42,19 +42,23 @@ class Settings(BaseSettings):
     )
 
     # --------- Model ---------
-    horizon_hours: int = Field(default=20, description="Forecast horizon in hours")
-    target_col: str = Field(
-        default="will_start_next_20h",
-        description="Target column name in actual table",
+    horizon_hours: int = Field(
+        default=24,
+        gt=0,
+        description="Forecast horizon in hours",
     )
-    model_filename: str = Field(
-        default="air_prediction_will_start_next_20h.cbm",
-        description="CatBoost model file name",
-    )
-    threshold_filename: str = Field(
-        default="threshold_will_start_next_20h.json",
-        description="Threshold file name",
-    )
+
+    @property
+    def target_col(self) -> str:
+        return f"will_start_next_{self.horizon_hours}h"
+
+    @property
+    def model_filename(self) -> str:
+        return f"air_prediction_{self.target_col}.cbm"
+
+    @property
+    def threshold_filename(self) -> str:
+        return f"threshold_{self.target_col}.json"
 
     @property
     def model_path(self) -> Path:
@@ -71,12 +75,30 @@ class Settings(BaseSettings):
             "Краснодарский край",
             "Ростовская область",
             "Воронежская область",
+            "Донецкая Народная Республика",
+            "Луганская Народная Республика",
+            "Запорожская область",
+            "Херсонская область",
+            "ДНР",
+            "ЛНР",
+            "Донецкая область",
+            "Луганская область",
+            "Республика Крым",
+            "Севастополь",
+            "Крым",
+            "Новые регионы РФ",
         },
         description="Regions excluded from training",
     )
     min_validation_precision: float = Field(
         default=0.655,
         description="Minimum validation precision for model acceptance",
+    )
+    target_validation_recall: float = Field(
+        default=0.75,
+        ge=0.0,
+        le=1.0,
+        description="Minimum validation recall used to constrain threshold selection",
     )
     train_start_date: str = Field(
         default="2025-07-01",
@@ -95,10 +117,8 @@ class Settings(BaseSettings):
     catboost_depth: int = Field(default=7)
     catboost_l2_leaf_reg: int = Field(default=7)
     catboost_early_stopping_rounds: int = Field(default=600)
-    catboost_iterations: int = Field(default=2000)
+    catboost_iterations: int = Field(default=600)
     catboost_learning_rate: float = Field(default=0.01)
-    catboost_task_type: str = Field(default="GPU")  # "CPU" if no GPU!!
-    catboost_devices: str = Field(default="0")
 
     # --------- Retrain triggers ---------
     retrain_check_hours: int = Field(default=24, description="Hours between metric checks")
@@ -149,3 +169,4 @@ HORIZON_HOURS = settings.horizon_hours
 TARGET_COL = settings.target_col
 EXCLUDED_REGIONS = settings.excluded_regions
 MIN_VALIDATION_PRECISION = settings.min_validation_precision
+TARGET_VALIDATION_RECALL = settings.target_validation_recall

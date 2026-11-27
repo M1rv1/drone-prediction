@@ -3,10 +3,17 @@
         {
             "alias": "DataBase",
             "type": "file",
-            "path": "${workspaceFolder}\\!DB\\DataBase.duckdb",
+            "path": "c:\\Users\\tunin\\OneDrive\\Рабочий стол\\ML_Project\\drone-prediction\\!DB\\DataBase.duckdb",
             "attached": false
         }
     ],
     "duckdb.defaultDatabase": "DataBase",
-    "python-envs.defaultEnvManager": "ms-python.python:system"
+    "python-envs.defaultEnvManager": "ms-python.python:system",
+    "python-envs.pythonProjects": [
+        {
+            "path": ".",
+            "envManager": "ms-python.python:system",
+            "packageManager": "ms-python.python:pip"
+        }
+    ]
 }
