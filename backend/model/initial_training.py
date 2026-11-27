@@ -9,30 +9,43 @@ from backend.config import settings
 
 BASE_DIR = Path(__file__).resolve().parents[2]
 
-HORIZON_HOURS = 20
+HORIZON_HOURS = settings.horizon_hours
 TARGET = settings.target_col
-MIN_VALIDATION_PRECISION = 0.655
-TRAIN_START = pd.Timestamp("2025-07-01")
-EXCLUDED_REGIONS = {
-    "Белгородская область",
-    "Краснодарский край",
-    "Ростовская область",
-    "Воронежская область",
-}##################
+MIN_VALIDATION_RECALL = 0.75
+TARGET_VALIDATION_RECALL = MIN_VALIDATION_RECALL
+TRAIN_START = pd.Timestamp(settings.train_start_date)
+VAL_START = pd.Timestamp(settings.val_start_date)
+TEST_START = pd.Timestamp(settings.test_start_date)
+EXCLUDED_REGIONS = settings.excluded_regions
+
 
 class BaseModel:
     def __init__ (self):
         db_path = BASE_DIR / "!DB" / "DataBase.duckdb"
         con = duckdb.connect(str(db_path), read_only=True)
-        
+
+        excluded_regions = sorted(EXCLUDED_REGIONS)
+        query = "SELECT * FROM actual WHERE date >= ?"
+        query_params = [TRAIN_START.strftime("%Y-%m-%d")]
+        if excluded_regions:
+            placeholders = ", ".join("?" for _ in excluded_regions)
+            query += f" AND region NOT IN ({placeholders})"
+            query_params.extend(excluded_regions)
+
+        print(
+            f"[initial_training] Loading rows from "
+            f"{TRAIN_START.strftime('%Y-%m-%d')} "
+            "for included regions..."
+        )
         try:
-            self.X_and_Y = con.execute("SELECT * FROM actual").df()
+            self.X_and_Y = con.execute(query, query_params).df()
         finally:
             con.close()
 
-        self.X_and_Y = self.X_and_Y[
-            ~self.X_and_Y["region"].isin(EXCLUDED_REGIONS)
-        ].copy()  #$##############
+        print(
+            f"[initial_training] Loaded {len(self.X_and_Y):,} rows "
+            f"and {len(self.X_and_Y.columns):,} columns."
+        )
         self.X_and_Y["_dt"] = pd.to_datetime(self.X_and_Y["date"]) + pd.to_timedelta(self.X_and_Y["hour"], unit="h")
         self.X_and_Y = self.X_and_Y.drop(columns=['alert'])
         self.train = None
@@ -40,38 +53,47 @@ class BaseModel:
         self.valid = None
 
     def get_train_test_valid_features(self):
-
-        TRAIN_END = pd.Timestamp("2026-07-01")
-        VAL_END   = pd.Timestamp("2026-09-01")
-
         if TARGET not in self.X_and_Y.columns:
             raise ValueError(
                 f"Missing target column {TARGET!r}; regenerate !FINAL_FEATURES.csv."
             )
 
+        print(
+            f"[initial_training] Time split: train "
+            f"{TRAIN_START}–{VAL_START - pd.Timedelta(hours=HORIZON_HOURS)}, validation "
+            f"{VAL_START}–{TEST_START - pd.Timedelta(hours=HORIZON_HOURS)}, test "
+            f"{TEST_START}–latest available ({HORIZON_HOURS}h "
+            "label gap)"
+        )
+
         self.train = self.X_and_Y[
             (self.X_and_Y["_dt"] >= TRAIN_START)
-            & (self.X_and_Y["_dt"] < TRAIN_END - pd.Timedelta(hours=HORIZON_HOURS))
+            & (self.X_and_Y["_dt"] < VAL_START - pd.Timedelta(hours=HORIZON_HOURS))
             & self.X_and_Y[TARGET].notna()
         ].copy()
         self.val = self.X_and_Y[
-            (self.X_and_Y["_dt"] >= TRAIN_END)
-            & (self.X_and_Y["_dt"] < VAL_END - pd.Timedelta(hours=HORIZON_HOURS))
+            (self.X_and_Y["_dt"] >= VAL_START)
+            & (self.X_and_Y["_dt"] < TEST_START - pd.Timedelta(hours=HORIZON_HOURS))
             & self.X_and_Y[TARGET].notna()
         ].copy()
         self.test = self.X_and_Y[
-            (self.X_and_Y["_dt"] >= VAL_END)
+            (self.X_and_Y["_dt"] >= TEST_START)
             & self.X_and_Y[TARGET].notna()
         ].copy() 
 
         self.CAT = ["region", 'lunar_phase']
-        self.FEATURES = [c for c in self.train.columns if c not in [
-            TARGET,
-            "date",                
-            "_dt",              
-            "hour",
-            'exp_time_weight'
-        ]]
+        self.FEATURES = [
+            column
+            for column in self.train.columns
+            if column not in {
+                TARGET,
+                "date",
+                "_dt",
+                "hour",
+                "exp_time_weight",
+            }
+            and not column.startswith("will_start_next_")
+        ]
 
     def start_training(self, d, l2, stop_rounds, iter, learning_rate):
         train_pool = Pool(
@@ -98,9 +120,9 @@ class BaseModel:
             early_stopping_rounds=stop_rounds,
             use_best_model=True,
             random_seed=1488,
+            task_type="GPU",
+            devices="0",
             verbose=100,
-            # task_type=settings.catboost_task_type,
-            # devices=settings.catboost_devices,
             train_dir=str(BASE_DIR / "backend" / "model" / "catboost_info"),
         )
         model.fit(train_pool, eval_set=val_pool)
@@ -134,31 +156,36 @@ class BaseModel:
             threshold_stats["true_positive_count"] / validation_positive_count
         )
         eligible_thresholds = threshold_stats[
-            threshold_stats["precision"] >= MIN_VALIDATION_PRECISION
-        ]
+            threshold_stats["recall"] >= MIN_VALIDATION_RECALL
+        ].copy()
         if eligible_thresholds.empty:
-            best_precision = threshold_stats["precision"].max()
             raise ValueError(
-                f"No validation threshold reaches precision "
-                f"{MIN_VALIDATION_PRECISION:.0%}; best observed precision is "
-                f"{best_precision:.2%}."
+                f"No validation threshold reaches recall "
+                f"{MIN_VALIDATION_RECALL:.0%}; best observed recall "
+                f"is {threshold_stats['recall'].max():.2%}."
             )
         selected_threshold = eligible_thresholds.sort_values(
-            ["recall", "probability"], ascending=[False, False]
+            ["precision", "recall", "probability"],
+            ascending=[False, False, False],
         ).iloc[0]
         threshold = float(selected_threshold["probability"])
         print(
             f"Selected threshold: {threshold:.5f} "
             f"(validation precision={selected_threshold['precision']:.5f}, "
             f"recall={selected_threshold['recall']:.5f}; "
-            f"precision target={MIN_VALIDATION_PRECISION:.0%})"
+            f"recall minimum={MIN_VALIDATION_RECALL:.0%}, "
+            "maximum precision among eligible thresholds)"
         )
 
         settings.model_dir.mkdir(parents=True, exist_ok=True)
         model.save_model(str(settings.model_path))
         with settings.threshold_path.open("w", encoding="utf-8") as threshold_file:
             json.dump(
-                {"threshold": threshold, "model_version": "Prediction_1"},
+                {
+                    "threshold": threshold,
+                    "model_version": f"Prediction_{HORIZON_HOURS}h_1",
+                    "target_recall": TARGET_VALIDATION_RECALL,
+                },
                 threshold_file,
                 indent=2,
             )
@@ -214,6 +241,59 @@ class BaseModel:
             f"test false positives @ {threshold:.5f}: "
             f"{predicted_positive_count - true_positive_count:,}"
         )
+        region_predictions = self.test[["region", TARGET]].copy()
+        region_predictions["predicted_positive"] = predicted_positive
+        region_metrics = []
+        for region, rows in region_predictions.groupby("region"):
+            actual_positive_count = int((rows[TARGET] == 1).sum())
+            region_predicted_positive_count = int(
+                rows["predicted_positive"].sum()
+            )
+            region_true_positive_count = int(
+                ((rows[TARGET] == 1) & rows["predicted_positive"]).sum()
+            )
+            region_precision = (
+                region_true_positive_count / region_predicted_positive_count
+                if region_predicted_positive_count
+                else float("nan")
+            )
+            region_recall = (
+                region_true_positive_count / actual_positive_count
+                if actual_positive_count
+                else float("nan")
+            )
+            f1_denominator = (
+                region_predicted_positive_count + actual_positive_count
+            )
+            region_f1 = (
+                2 * region_true_positive_count / f1_denominator
+                if f1_denominator
+                else float("nan")
+            )
+            region_metrics.append({
+                "region": region,
+                "rows": len(rows),
+                "actual positives": actual_positive_count,
+                "predicted positives": region_predicted_positive_count,
+                "precision": region_precision,
+                "recall": region_recall,
+                "F1": region_f1,
+            })
+
+        region_metrics = pd.DataFrame(region_metrics).sort_values(
+            ["F1", "precision", "recall", "region"],
+            ascending=[False, False, False, True],
+            na_position="last",
+        )
+        for metric in ["precision", "recall", "F1"]:
+            region_metrics[metric] = region_metrics[metric].map(
+                lambda value: f"{value:.2%}" if pd.notna(value) else "n/a"
+            )
+        print(
+            f"\nPer-region test precision/recall "
+            f"(threshold={threshold:.5f}, sorted by F1):"
+        )
+        print(region_metrics.to_string(index=False))
         print(
             f"test PRAUC uplift: {delta:+.5f} "
             f"({ratio:.2f}x weighted prevalence)"

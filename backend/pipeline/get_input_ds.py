@@ -31,7 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 STABLE_DATA_DIR = Path(__file__).resolve().parents[1] / "!stabledata"
 
-HORISON = 20
+HORIZON_HOURS = settings.horizon_hours
 
 class GettingRealDataSet:
     def __init__(self):
@@ -191,11 +191,16 @@ class GettingRealDataSet:
         return df
 
     def add_target_to_features(
-        self, table_of_features, target, gap_hours=3, horizon_hours=HORISON
+        self, table_of_features, target, gap_hours=3,
+        horizon_hours=HORIZON_HOURS,
     ):
         if horizon_hours < 1:
             raise ValueError("horizon_hours must be at least 1")
-        target_column = f"will_start_next_{horizon_hours}h"
+        if horizon_hours != settings.horizon_hours:
+            raise ValueError(
+                "horizon_hours must match settings.horizon_hours"
+            )
+        target_column = settings.target_col
 
         features = self.normalize_keys(table_of_features)
         features["_label_dt"] = (
@@ -2092,11 +2097,8 @@ def append_input():
         finally:
             con.unregister("actual_frame")
     print(OUTPUT.sample(40))
-    pd.set_option('display.max_columns', None)
-    print(OUTPUT.info())
-    print(OUTPUT.describe())
     print()
     print("Все успешно")
-    print(OUTPUT[f"will_start_next_{HORISON}h"].value_counts(dropna=False))
+    print(OUTPUT[settings.target_col].value_counts(dropna=False))
     return len(OUTPUT)
 

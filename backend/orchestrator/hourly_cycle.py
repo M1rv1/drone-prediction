@@ -2,7 +2,7 @@
 Main hourly cycle (Stage 2): runs every hour at XX:05 MSK.
 1. Append features for past hour (get_actual_ds_1h)
 2. Evaluate previous forecast vs actual (compare_log)
-3. Make new predictions for next 20 hours (predict)
+3. Make new predictions for the configured horizon (predict)
 """
 import asyncio
 import json
@@ -136,19 +136,25 @@ async def evaluate_previous_forecast(past_hour: datetime) -> dict:
         model_version = merged["model_version"].iloc[0] if not merged.empty else "unknown"
         ts = datetime.now(moscow_tz)
 
-        with get_write_connection() as wcon:
-            for metric_name, metric_value in [
-                ("PRAUC", prauc),
-                ("precision@0.5", precision_50),
-                ("recall@0.5", recall_50),
-            ]:
-                wcon.execute(
-                    """
-                    INSERT INTO metrics_log (ts, model_version, metric_name, metric_value, dataset)
-                    VALUES (?, ?, ?, ?, ?)
-                    """,
-                    [ts, model_version, metric_name, float(metric_value), "hourly_eval"],
-                )
+        try:
+            with get_write_connection() as wcon:
+                for metric_name, metric_value in [
+                    ("PRAUC", prauc),
+                    ("precision@0.5", precision_50),
+                    ("recall@0.5", recall_50),
+                ]:
+                    wcon.execute(
+                        """
+                        INSERT INTO metrics_log (ts, model_version, metric_name, metric_value, dataset)
+                        VALUES (?, ?, ?, ?, ?)
+                        """,
+                        [ts, model_version, metric_name, float(metric_value), "hourly_eval"],
+                    )
+        except Exception as error:
+            print(
+                "[hourly_cycle] Не удалось записать метрики после "
+                f"{error}; цикл продолжится"
+            )
 
         evaluated = len(merged)
         print(f"[hourly_cycle] Evaluated {evaluated} regions: PRAUC={prauc:.4f}, P@0.5={precision_50:.4f}, R@0.5={recall_50:.4f}")
@@ -189,8 +195,10 @@ async def make_predictions(start_hour: datetime) -> int:
                 raise ValueError("No data in actual table")
 
             features_df = con.execute(
-                """
-                SELECT * EXCLUDE (alert, will_start_next_20h, exp_time_weight)
+                f"""
+                SELECT * EXCLUDE (
+                    alert, "{settings.target_col}", exp_time_weight
+                )
                 FROM actual
                 WHERE CAST(date AS TIMESTAMP) + hour * INTERVAL '1 hour' = ?
             """,
@@ -199,6 +207,14 @@ async def make_predictions(start_hour: datetime) -> int:
 
         if features_df.empty:
             raise ValueError("No features found for latest hour")
+
+        historical_target_columns = [
+            column
+            for column in features_df.columns
+            if column.startswith("will_start_next_")
+        ]
+        if historical_target_columns:
+            features_df = features_df.drop(columns=historical_target_columns)
 
         # Prepare features for prediction
         CAT_FEATURES = ["region", "lunar_phase"]

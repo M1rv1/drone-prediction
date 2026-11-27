@@ -8,9 +8,12 @@ from pathlib import Path
 from backend.config import settings
 
 
-def init_db(db_path: str | None = None) -> None:
+def init_db(db_path: str | None = None) -> bool:
     """Create all required tables in DuckDB if they don't exist."""
     path = db_path or settings.db_path
+    quoted_target_col = '"' + settings.target_col.replace('"', '""') + '"'
+    target_column_added = False
+
     with duckdb.connect(str(path)) as con:
         # --- actual table (main training data) ---
         # Created by existing pipeline (_append_actual_rows), but ensure schema compatibility
@@ -20,12 +23,21 @@ def init_db(db_path: str | None = None) -> None:
                 date              DATE,
                 hour              BIGINT,
                 alert             INT8,
-                will_start_next_20h  INT8,
+                {target_col}      INT8,
                 exp_time_weight   DOUBLE,
                 -- 122 feature columns will be added dynamically by pipeline
                 PRIMARY KEY (region, date, hour)
             )
-        """)
+        """.format(target_col=quoted_target_col))
+
+        actual_columns = {
+            row[1] for row in con.execute("PRAGMA table_info('actual')").fetchall()
+        }
+        if settings.target_col not in actual_columns:
+            con.execute(
+                f"ALTER TABLE actual ADD COLUMN {quoted_target_col} INT8"
+            )
+            target_column_added = True
 
         # --- predictions table (for frontend heatmap) ---
         con.execute("""
@@ -85,6 +97,8 @@ def init_db(db_path: str | None = None) -> None:
         con.execute("CREATE INDEX IF NOT EXISTS idx_predictions_lookup ON predictions (forecast_date, forecast_hour, model_version)")
         con.execute("CREATE INDEX IF NOT EXISTS idx_metrics_model ON metrics_log (model_version, ts)")
         con.execute("CREATE INDEX IF NOT EXISTS idx_retrain_ts ON retrain_log (ts)")
+
+    return target_column_added
 
 
 def get_db_connection(db_path: str | None = None, read_only: bool = False) -> duckdb.DuckDBPyConnection:

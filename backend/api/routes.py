@@ -7,7 +7,7 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException, Query, Depends
 from zoneinfo import ZoneInfo
 
-from backend.config import settings, TZ, HORIZON_HOURS
+from backend.config import settings, TZ
 from backend.db import get_read_connection
 from backend.api.schemas import (
     PredictionsResponse,
@@ -30,7 +30,7 @@ async def get_predictions(
     """
     Get predictions for heatmap visualization.
 
-    Returns probability of attack in next 20 hours for each region.
+    Returns probability of attack within the configured forecast horizon.
     """
     from zoneinfo import ZoneInfo
 
@@ -100,7 +100,19 @@ async def get_predictions(
     MED_THR = settings.risk_medium_threshold
 
     predictions = []
+    threshold = 0.5
+    try:
+        threshold_path = settings.threshold_path
+        if threshold_path.is_file():
+            import json
+            with threshold_path.open("r", encoding="utf-8") as threshold_file:
+                threshold = float(json.load(threshold_file)["threshold"])
+    except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError):
+        threshold = 0.5
+
     for region_name, prob in rows:
+        if region_name in settings.excluded_regions:
+            continue
         if prob < LOW_THR:
             risk = "low"
         elif prob < MED_THR:
@@ -116,6 +128,7 @@ async def get_predictions(
     return PredictionsResponse(
         model_version=model_version,
         forecast_for=datetime.combine(forecast_date, datetime.min.time().replace(hour=forecast_hour), tzinfo=moscow_tz),
+        threshold=threshold,
         predictions=predictions,
     )
 
@@ -252,5 +265,21 @@ async def list_regions() -> list[str]:
     with get_read_connection() as con:
         rows = con.execute(
             "SELECT DISTINCT region FROM actual ORDER BY region"
+        ).fetchall()
+    return [r[0] for r in rows]
+
+
+@router.get("/regions/no-alerts")
+async def list_no_alert_regions() -> list[str]:
+    """Get regions that have no recorded alerts in actual history."""
+    with get_read_connection() as con:
+        rows = con.execute(
+            """
+            SELECT region
+            FROM actual
+            GROUP BY region
+            HAVING COALESCE(SUM(COALESCE(alert, 0)), 0) = 0
+            ORDER BY region
+            """
         ).fetchall()
     return [r[0] for r in rows]
