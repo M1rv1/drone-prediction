@@ -1,7 +1,7 @@
 """
 Main hourly cycle (Stage 2): runs every hour at XX:05 MSK.
 1. Append features for past hour (get_actual_ds_1h)
-2. Evaluate previous forecast vs actual (compare_log)
+2. Evaluate the matured forecast against its attack-start target
 3. Make new predictions for the configured horizon (predict)
 """
 import asyncio
@@ -34,9 +34,10 @@ async def run_hourly_cycle() -> dict:
     print("[hourly_cycle] Step 1/3: Appending features for past hour...")
     results["features_appended"] = await append_features_1h(past_hour)
 
-    # Step 2: Evaluate previous forecast (made 1 hour ago) against actual
+    # Target labels become available only after the forecast horizon is complete.
     print("[hourly_cycle] Step 2/3: Evaluating previous forecast...")
-    results["evaluation"] = await evaluate_previous_forecast(past_hour)
+    evaluation_hour = past_hour - timedelta(hours=settings.horizon_hours)
+    results["evaluation"] = await evaluate_previous_forecast(evaluation_hour)
 
     # Step 3: Make new predictions for next HORIZON_HOURS hours
     print("[hourly_cycle] Step 3/3: Making new predictions...")
@@ -75,10 +76,11 @@ async def append_features_1h(past_hour: datetime) -> int:
 
 async def evaluate_previous_forecast(past_hour: datetime) -> dict:
     """
-    Compare predictions made for past_hour with actual alerts from Telegram.
+    Compare predictions for past_hour with its matured attack-start target.
 
-    The forecast for past_hour was made at (past_hour - 1h) and stored in predictions.
-    Now we have the actual 'alert' value in the actual table.
+    Predictions for this hour estimate whether an attack starts within the
+    configured horizon. The corresponding target is available only after that
+    horizon has elapsed.
     """
     from zoneinfo import ZoneInfo
 
@@ -89,7 +91,7 @@ async def evaluate_previous_forecast(past_hour: datetime) -> dict:
         # Get predictions made for this hour
         preds = con.execute(
             """
-            SELECT region, probability, model_version
+            SELECT region, probability, threshold, model_version
             FROM predictions
             WHERE forecast_date = ? AND forecast_hour = ?
             ORDER BY region
@@ -101,72 +103,188 @@ async def evaluate_previous_forecast(past_hour: datetime) -> dict:
             print("[hourly_cycle] No predictions found for this hour")
             return {"status": "no_predictions", "evaluated": 0}
 
-        # Get actual alerts from actual table
+        target_column = '"' + settings.target_col.replace('"', '""') + '"'
         actuals = con.execute(
-            """
-            SELECT region, alert
+            f"""
+            SELECT region, {target_column} AS target_value
             FROM actual
-            WHERE date = ? AND hour = ?
+            WHERE date = ? AND hour = ? AND {target_column} IS NOT NULL
             """,
             [forecast_for.strftime("%Y-%m-%d"), forecast_for.hour],
         ).df()
 
         if actuals.empty:
-            print("[hourly_cycle] No actual data yet for this hour")
-            return {"status": "no_actuals", "evaluated": 0}
+            print("[hourly_cycle] No ready attack-start targets for this hour")
+            return {"status": "no_ready_targets", "evaluated": 0}
 
         # Merge predictions with actuals
         merged = preds.merge(actuals, on="region", how="inner")
+        if merged.empty:
+            print("[hourly_cycle] No regions overlap between predictions and actuals")
+            return {"status": "no_matching_regions", "evaluated": 0}
 
         # Calculate metrics
-        from sklearn.metrics import precision_score, recall_score, average_precision_score
+        from sklearn.metrics import (
+            average_precision_score,
+            brier_score_loss,
+            precision_score,
+            recall_score,
+        )
 
-        y_true = merged["alert"].values
-        y_prob = merged["probability"].values
-
-        # PRAUC
-        prauc = average_precision_score(y_true, y_prob) if y_true.sum() > 0 else 0.0
-
-        # Precision/Recall at default threshold (0.5)
-        y_pred_50 = (y_prob >= 0.5).astype(int)
-        precision_50 = precision_score(y_true, y_pred_50, zero_division=0)
-        recall_50 = recall_score(y_true, y_pred_50, zero_division=0)
-
-        # Log to metrics_log
-        model_version = merged["model_version"].iloc[0] if not merged.empty else "unknown"
         ts = datetime.now(moscow_tz)
+        evaluations = []
+        skipped_versions = []
 
+        for model_version, model_rows in merged.groupby("model_version", dropna=False):
+            model_version = str(model_version) if model_version is not None else "unknown"
+            thresholds = model_rows["threshold"].dropna().astype(float).unique()
+            if len(thresholds) > 1:
+                raise ValueError(
+                    f"Predictions for {model_version} use inconsistent thresholds"
+                )
+            if len(thresholds) == 1:
+                threshold = float(thresholds[0])
+            else:
+                threshold = _load_saved_threshold(model_version)
+                if threshold is None:
+                    print(
+                        "[hourly_cycle] No saved threshold found for "
+                        f"model {model_version}; skipping its metrics"
+                    )
+                    skipped_versions.append(model_version)
+                    continue
+
+            if not 0 <= threshold <= 1:
+                raise ValueError(
+                    f"Saved threshold for {model_version} is outside [0, 1]"
+                )
+
+            y_true = model_rows["target_value"].astype(int).to_numpy()
+            y_prob = model_rows["probability"].astype(float).to_numpy()
+            y_pred = (y_prob >= threshold).astype(int)
+            y_pred_50 = (y_prob >= 0.5).astype(int)
+            ap = average_precision_score(y_true, y_prob) if y_true.sum() > 0 else 0.0
+            brier = brier_score_loss(y_true, y_prob)
+            precision = precision_score(y_true, y_pred, zero_division=0)
+            recall = recall_score(y_true, y_pred, zero_division=0)
+            false_positives = int(((y_true == 0) & (y_pred == 1)).sum())
+
+            metrics = {
+                "AP": float(ap),
+                "PRAUC": float(ap),
+                "Brier Score": float(brier),
+                "Precision": float(precision),
+                "Recall": float(recall),
+                "FP": float(false_positives),
+                "threshold": float(threshold),
+                "precision@0.5": float(
+                    precision_score(y_true, y_pred_50, zero_division=0)
+                ),
+                "recall@0.5": float(recall_score(y_true, y_pred_50, zero_division=0)),
+            }
+            evaluations.append(
+                {
+                    "model_version": model_version,
+                    "evaluated": len(model_rows),
+                    **metrics,
+                }
+            )
+
+        write_error = None
         try:
             with get_write_connection() as wcon:
-                for metric_name, metric_value in [
-                    ("PRAUC", prauc),
-                    ("precision@0.5", precision_50),
-                    ("recall@0.5", recall_50),
-                ]:
-                    wcon.execute(
-                        """
-                        INSERT INTO metrics_log (ts, model_version, metric_name, metric_value, dataset)
-                        VALUES (?, ?, ?, ?, ?)
-                        """,
-                        [ts, model_version, metric_name, float(metric_value), "hourly_eval"],
-                    )
+                for evaluation in evaluations:
+                    model_version = evaluation["model_version"]
+                    for metric_name in (
+                        "AP",
+                        "PRAUC",
+                        "Brier Score",
+                        "Precision",
+                        "Recall",
+                        "FP",
+                        "threshold",
+                        "precision@0.5",
+                        "recall@0.5",
+                    ):
+                        wcon.execute(
+                            """
+                            INSERT INTO metrics_log (ts, model_version, metric_name, metric_value, dataset)
+                            VALUES (?, ?, ?, ?, ?)
+                            """,
+                            [
+                                ts,
+                                model_version,
+                                metric_name,
+                                float(evaluation[metric_name]),
+                                "hourly_eval",
+                            ],
+                        )
         except Exception as error:
+            write_error = str(error)
             print(
                 "[hourly_cycle] Не удалось записать метрики после "
                 f"{error}; цикл продолжится"
             )
 
-        evaluated = len(merged)
-        print(f"[hourly_cycle] Evaluated {evaluated} regions: PRAUC={prauc:.4f}, P@0.5={precision_50:.4f}, R@0.5={recall_50:.4f}")
+        if not evaluations:
+            return {
+                "status": "no_saved_threshold",
+                "evaluated": 0,
+                "skipped_models": skipped_versions,
+            }
 
-        return {
-            "status": "success",
-            "evaluated": evaluated,
-            "PRAUC": float(prauc),
-            "precision@0.5": float(precision_50),
-            "recall@0.5": float(recall_50),
-            "model_version": model_version,
+        for evaluation in evaluations:
+            print(
+                "[hourly_cycle] Evaluated "
+                f"{evaluation['evaluated']} regions for {evaluation['model_version']}: "
+                f"AP={evaluation['AP']:.4f}, Brier={evaluation['Brier Score']:.4f}, "
+                f"Precision={evaluation['Precision']:.4f}, "
+                f"Recall={evaluation['Recall']:.4f}, FP={evaluation['FP']:.0f} "
+                f"at threshold={evaluation['threshold']:.4f}"
+            )
+
+        result = {
+            "status": "metrics_write_failed" if write_error else "success",
+            "evaluated": sum(item["evaluated"] for item in evaluations),
+            "models": evaluations,
+            "skipped_models": skipped_versions,
         }
+        if write_error:
+            result["error"] = write_error
+        if len(evaluations) == 1:
+            result.update(evaluations[0])
+        return result
+
+
+def _load_saved_threshold(model_version: str) -> float | None:
+    versioned_path = (
+        settings.model_dir
+        / f"threshold_{settings.target_col}_{model_version}.json"
+    )
+    for path in (versioned_path, settings.threshold_path):
+        try:
+            with path.open("r", encoding="utf-8") as file:
+                metadata = json.load(file)
+        except FileNotFoundError:
+            continue
+        except (OSError, json.JSONDecodeError) as error:
+            print(f"[hourly_cycle] Could not read threshold file {path}: {error}")
+            continue
+
+        if not isinstance(metadata, dict):
+            print(f"[hourly_cycle] Invalid threshold metadata in {path}")
+            continue
+        if metadata.get("model_version") != model_version:
+            continue
+        try:
+            threshold = float(metadata["threshold"])
+        except (KeyError, TypeError, ValueError) as error:
+            print(f"[hourly_cycle] Invalid threshold metadata in {path}: {error}")
+            continue
+        if 0 <= threshold <= 1:
+            return threshold
+        print(f"[hourly_cycle] Threshold in {path} is outside [0, 1]")
+    return None
 
 
 async def make_predictions(start_hour: datetime) -> int:
@@ -227,11 +345,27 @@ async def make_predictions(start_hour: datetime) -> int:
         try:
             with settings.threshold_path.open("r", encoding="utf-8") as file:
                 threshold_metadata = json.load(file)
+            if not isinstance(threshold_metadata, dict):
+                raise ValueError("Threshold metadata must be a JSON object")
+            threshold = float(threshold_metadata["threshold"])
+            if not 0 <= threshold <= 1:
+                raise ValueError("Saved threshold is outside [0, 1]")
             model_version = threshold_metadata.get(
                 "model_version",
                 "Prediction_1",
             )
-        except (OSError, json.JSONDecodeError):
+        except (
+            OSError,
+            json.JSONDecodeError,
+            KeyError,
+            TypeError,
+            ValueError,
+        ) as error:
+            print(
+                "[hourly_cycle] Could not load saved threshold "
+                f"({error}); using 0.5 for this forecast"
+            )
+            threshold = 0.5
             model_version = "Prediction_1"
         predictions = [
             {
@@ -239,6 +373,7 @@ async def make_predictions(start_hour: datetime) -> int:
                 "forecast_date": forecast_date,
                 "forecast_hour": forecast_hour,
                 "probability": float(probabilities[idx]),
+                "threshold": threshold,
                 "model_version": model_version,
             }
             for idx, (_, row) in enumerate(features_df.iterrows())
@@ -250,14 +385,15 @@ async def make_predictions(start_hour: datetime) -> int:
                 con.execute(
                     """
                     INSERT OR REPLACE INTO predictions
-                    (region, forecast_date, forecast_hour, probability, model_version, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?)
+                    (region, forecast_date, forecast_hour, probability, threshold, model_version, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
                     """,
                     [
                         pred["region"],
                         pred["forecast_date"],
                         pred["forecast_hour"],
                         pred["probability"],
+                        pred["threshold"],
                         pred["model_version"],
                         datetime.now(ZoneInfo(TZ)),
                     ],
