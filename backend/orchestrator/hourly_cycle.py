@@ -8,9 +8,12 @@ import asyncio
 import json
 from datetime import datetime, timedelta
 from pathlib import Path
-
+import pandas as pd
 from backend.config import settings, TZ
 from backend.db import get_write_connection, get_read_connection
+from zoneinfo import ZoneInfo
+import numpy as np
+from sklearn.metrics import average_precision_score, brier_score_loss
 
 
 async def run_hourly_cycle() -> dict:
@@ -73,20 +76,39 @@ async def append_features_1h(past_hour: datetime) -> int:
     return count
 
 
+
+
 async def evaluate_previous_forecast(past_hour: datetime) -> dict:
     """
-    Compare predictions made for past_hour with actual alerts from Telegram.
+    Evaluate the forecast made 20 hours before past_hour.
 
-    The forecast for past_hour was made at (past_hour - 1h) and stored in predictions.
-    Now we have the actual 'alert' value in the actual table.
+    Target:
+    A new event starts in the region during hours T+1 ... T+20.
+    A new event start is defined as an alert preceded by a gap > 3 hours.
+
+    Metrics:
+    - AP (Average Precision)
+    - Brier Score
+    - Precision at the saved model threshold
+    - Recall at the saved model threshold
+    - False Positives at the saved model threshold
     """
-    from zoneinfo import ZoneInfo
+
+    HORIZON_HOURS = 20
+    GAP_HOURS = 3
 
     moscow_tz = ZoneInfo(TZ)
-    forecast_for = past_hour
+
+    # The forecast origin is 20 hours before the latest completed hour.
+    forecast_for = past_hour - timedelta(hours=HORIZON_HOURS)
+
+    # Database timestamps are compared as local, timezone-naive timestamps.
+    forecast_dt = forecast_for.astimezone(moscow_tz).replace(tzinfo=None)
+    actual_start_dt = forecast_dt - timedelta(hours=GAP_HOURS)
+    actual_end_dt = forecast_dt + timedelta(hours=HORIZON_HOURS)
 
     with get_read_connection() as con:
-        # Get predictions made for this hour
+        # 1. Load predictions made at the required forecast origin.
         preds = con.execute(
             """
             SELECT region, probability, model_version
@@ -94,73 +116,235 @@ async def evaluate_previous_forecast(past_hour: datetime) -> dict:
             WHERE forecast_date = ? AND forecast_hour = ?
             ORDER BY region
             """,
-            [forecast_for.strftime("%Y-%m-%d"), forecast_for.hour],
+            [
+                forecast_for.strftime("%Y-%m-%d"),
+                forecast_for.hour,
+            ],
         ).df()
 
         if preds.empty:
-            print("[hourly_cycle] No predictions found for this hour")
+            print(
+                f"[hourly_cycle] No predictions found for "
+                f"{forecast_for:%Y-%m-%d %H}:00"
+            )
             return {"status": "no_predictions", "evaluated": 0}
 
-        # Get actual alerts from actual table
+        # 2. Load actual hourly alerts:
+        #    three hours before forecast origin are needed to identify
+        #    whether the first future alert is a genuinely new event.
         actuals = con.execute(
             """
-            SELECT region, alert
+            SELECT
+                region,
+                CAST(date AS TIMESTAMP) + hour * INTERVAL '1 hour' AS dt,
+                alert
             FROM actual
-            WHERE date = ? AND hour = ?
+            WHERE
+                CAST(date AS TIMESTAMP) + hour * INTERVAL '1 hour'
+                    >= ?
+                AND
+                CAST(date AS TIMESTAMP) + hour * INTERVAL '1 hour'
+                    <= ?
             """,
-            [forecast_for.strftime("%Y-%m-%d"), forecast_for.hour],
+            [actual_start_dt, actual_end_dt],
         ).df()
 
-        if actuals.empty:
-            print("[hourly_cycle] No actual data yet for this hour")
-            return {"status": "no_actuals", "evaluated": 0}
+    if actuals.empty:
+        print("[hourly_cycle] No actual data available yet")
+        return {"status": "no_actuals", "evaluated": 0}
 
-        # Merge predictions with actuals
-        merged = preds.merge(actuals, on="region", how="inner")
+    # 3. Keep only regions present in the forecast.
+    actuals = actuals[actuals["region"].isin(preds["region"])].copy()
 
-        # Calculate metrics
-        from sklearn.metrics import precision_score, recall_score, average_precision_score
+    # Each region must have all 24 hourly rows:
+    # 3 hours before forecast origin, forecast origin hour,
+    # and 20 hours after forecast origin.
+    expected_timestamps = {
+        forecast_dt - timedelta(hours=hours)
+        for hours in range(GAP_HOURS, -HORIZON_HOURS - 1, -1)
+    }
 
-        y_true = merged["alert"].values
-        y_prob = merged["probability"].values
+    missing_regions = []
 
-        # PRAUC
-        prauc = average_precision_score(y_true, y_prob) if y_true.sum() > 0 else 0.0
+    for region in preds["region"]:
+        region_actuals = actuals[
+            actuals["region"] == region
+        ]
 
-        # Precision/Recall at default threshold (0.5)
-        y_pred_50 = (y_prob >= 0.5).astype(int)
-        precision_50 = precision_score(y_true, y_pred_50, zero_division=0)
-        recall_50 = recall_score(y_true, y_pred_50, zero_division=0)
+        actual_timestamps = set(region_actuals["dt"])
 
-        # Log to metrics_log
-        model_version = merged["model_version"].iloc[0] if not merged.empty else "unknown"
-        ts = datetime.now(moscow_tz)
+        missing_hours = expected_timestamps - actual_timestamps
 
-        with get_write_connection() as wcon:
-            for metric_name, metric_value in [
-                ("PRAUC", prauc),
-                ("precision@0.5", precision_50),
-                ("recall@0.5", recall_50),
-            ]:
-                wcon.execute(
-                    """
-                    INSERT INTO metrics_log (ts, model_version, metric_name, metric_value, dataset)
-                    VALUES (?, ?, ?, ?, ?)
-                    """,
-                    [ts, model_version, metric_name, float(metric_value), "hourly_eval"],
-                )
+        if missing_hours:
+            missing_regions.append(region)
 
-        evaluated = len(merged)
-        print(f"[hourly_cycle] Evaluated {evaluated} regions: PRAUC={prauc:.4f}, P@0.5={precision_50:.4f}, R@0.5={recall_50:.4f}")
-
+    if missing_regions:
+        print(
+            f"[hourly_cycle] Forecast not mature or actual data incomplete: "
+            f"{len(missing_regions)} regions missing complete "
+            f"24h actual data"
+        )
         return {
-            "status": "success",
-            "evaluated": evaluated,
-            "PRAUC": float(prauc),
-            "precision@0.5": float(precision_50),
-            "recall@0.5": float(recall_50),
-            "model_version": model_version,
+            "status": "waiting_for_actuals",
+            "evaluated": 0,
+            "missing_regions": len(missing_regions),
         }
+
+    # 4. Identify actual event starts using the same >3h gap rule
+    #    used when creating will_start_next_20h.
+    if actuals["alert"].isna().any():
+        print("[hourly_cycle] Evaluation skipped: NULL values found in actual.alert")
+        return {
+            "status": "incomplete_alert_data",
+            "evaluated": 0,
+            }
+
+    if not actuals["alert"].isin([0, 1]).all():
+        raise ValueError("Unexpected values in actual.alert")
+
+    events = actuals[actuals["alert"] == 1].copy()
+    events = events.sort_values(["region", "dt"])
+
+    events["previous_event_dt"] = (
+        events.groupby("region")["dt"].shift(1)
+    )
+
+    events["is_start_event"] = (
+        events["previous_event_dt"].isna()
+        | (
+            events["dt"] - events["previous_event_dt"]
+            > timedelta(hours=GAP_HOURS)
+        )
+    )
+
+    # Only starts strictly after T and up to and including T+20 count.
+    future_starts = events[
+        events["is_start_event"]
+        & (events["dt"] > forecast_dt)
+        & (events["dt"] <= actual_end_dt)
+    ]
+
+    positive_regions = set(future_starts["region"].unique())
+
+    # 5. Build one actual target per forecast region.
+    merged = preds.copy()
+    merged["actual_target"] = (
+        merged["region"].isin(positive_regions).astype(int)
+    )
+
+    merged["probability"] = pd.to_numeric(
+        merged["probability"], errors="coerce"
+    )
+
+    merged = merged.dropna(subset=["probability"])
+
+    if merged.empty:
+        return {"status": "no_valid_predictions", "evaluated": 0}
+
+    if not merged["probability"].between(0, 1).all():
+        raise ValueError("Prediction probabilities must be between 0 and 1")
+
+    y_true = merged["actual_target"].to_numpy(dtype=int)
+    y_prob = merged["probability"].to_numpy(dtype=float)
+
+    # 6. Read the model's saved decision threshold.
+
+    with settings.threshold_path.open("r", encoding="utf-8") as file:
+        threshold_metadata = json.load(file)
+
+    if "threshold" not in threshold_metadata:
+        raise KeyError("Threshold metadata does not contain 'threshold'")
+
+    threshold = float(threshold_metadata["threshold"])
+
+    if not 0 <= threshold <= 1:
+        raise ValueError(f"Invalid threshold value: {threshold}")
+
+    # 7. Calculate metrics.
+    # AP is undefined when there are no actual positive cases.
+    ap = (
+        float(average_precision_score(y_true, y_prob))
+        if y_true.sum() > 0
+        else None
+    )
+
+    # Brier Score is defined even when there are no positive cases.
+    brier = float(brier_score_loss(y_true, y_prob))
+
+    y_pred = (y_prob >= threshold).astype(int)
+
+    tp = int(((y_pred == 1) & (y_true == 1)).sum())
+    fp = int(((y_pred == 1) & (y_true == 0)).sum())
+    fn = int(((y_pred == 0) & (y_true == 1)).sum())
+
+    precision = (
+        float(tp / (tp + fp))
+        if (tp + fp) > 0
+        else None
+    )
+
+    recall = (
+        float(tp / (tp + fn))
+        if (tp + fn) > 0
+        else None
+    )
+
+    # 8. Save metrics for this individual 20-hour forecast.
+    model_version = merged["model_version"].iloc[0]
+    ts = datetime.now(moscow_tz)
+
+    metrics = [
+        ("AP", ap),
+        ("Brier_Score", brier),
+        (f"Precision@{threshold:.4f}", precision),
+        (f"Recall@{threshold:.4f}", recall),
+        (f"FP@{threshold:.4f}", float(fp)),
+    ]
+
+    with get_write_connection() as wcon:
+        for metric_name, metric_value in metrics:
+            wcon.execute(
+                """
+                INSERT INTO metrics_log
+                    (ts, model_version, metric_name, metric_value, dataset)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                [
+                    ts,
+                    model_version,
+                    metric_name,
+                    metric_value,
+                    "hourly_eval_20h",
+                ],
+            )
+
+    evaluated = len(merged)
+    positives = int(y_true.sum())
+
+    print(
+        f"[hourly_cycle] 20h evaluation for "
+        f"{forecast_for:%Y-%m-%d %H}:00: "
+        f"regions={evaluated}, positives={positives}, "
+        f"AP={ap}, Brier={brier:.4f}, "
+        f"Precision={precision}, Recall={recall}, FP={fp}, "
+        f"threshold={threshold:.4f}"
+    )
+
+    return {
+        "status": "success",
+        "forecast_for": forecast_for.isoformat(),
+        "evaluated": evaluated,
+        "positive_cases": positives,
+        "AP": ap,
+        "Brier_Score": brier,
+        "precision": precision,
+        "recall": recall,
+        "FP": fp,
+        "threshold": threshold,
+        "model_version": model_version,
+    }
+
+
 
 
 async def make_predictions(start_hour: datetime) -> int:
