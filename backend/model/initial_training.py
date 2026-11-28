@@ -120,8 +120,6 @@ class BaseModel:
             early_stopping_rounds=stop_rounds,
             use_best_model=True,
             random_seed=1488,
-            task_type="GPU",
-            devices="0",
             verbose=100,
             train_dir=str(BASE_DIR / "backend" / "model" / "catboost_info"),
         )

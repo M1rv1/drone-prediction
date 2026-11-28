@@ -46,11 +46,17 @@ def init_db(db_path: str | None = None) -> bool:
                 forecast_date    DATE,
                 forecast_hour    BIGINT,
                 probability      DOUBLE,
+                threshold        DOUBLE,
                 model_version    VARCHAR,
                 created_at       TIMESTAMP,
                 PRIMARY KEY (region, forecast_date, forecast_hour, model_version)
             )
         """)
+        prediction_columns = {
+            row[1] for row in con.execute("PRAGMA table_info('predictions')").fetchall()
+        }
+        if "threshold" not in prediction_columns:
+            con.execute("ALTER TABLE predictions ADD COLUMN threshold DOUBLE")
 
         # --- metrics_log table (monitoring model quality) ---
         con.execute("""
