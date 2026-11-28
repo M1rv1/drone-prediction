@@ -1,12 +1,27 @@
 import { Fragment, useEffect, useMemo, useState } from 'react'
 import { ComposableMap, Geographies, Geography, Marker, ZoomableGroup } from 'react-simple-maps'
 import { getHeatmapColor } from '../heatmap'
+import { normalizeRegionName } from '../regionNames'
 import satelliteAsset from '../assets/satellite.svg'
 
 const geoUrl = '/maps/russia_regions.geojson'
+const mapOnlyRegionsGeoUrl = '/maps/map_only_regions.geojson'
 const unavailableColor = '#D8D8D2'
+const tooManyAttacksColor = '#000000'
 type Prediction = { region: string; probability: number }
 type Region = { type: 'Feature'; properties: { region?: string }; geometry: { type: string; coordinates: unknown } }
+const tooManyAttacksRegionNames = new Set([
+  'Воронежская область',
+  'Ростовская область',
+  'Краснодарский край',
+  'Белгородская область',
+  'Запорожская область',
+  'Донецкая область',
+  'Луганская область',
+  'Херсонская область',
+  'Республика Крым',
+  'Севастополь',
+])
 const excludedRegionNames = new Set([
   'Белгородская область',
   'Краснодарский край',
@@ -31,15 +46,6 @@ const noForecastRegionNames = new Set([
   'Чукотка',
 ])
 
-function normalizeRegionName(name: string): string {
-  return name
-    .toLocaleLowerCase('ru')
-    .replaceAll('ё', 'е')
-    .replace(/[–—-]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-}
-
 function isExcludedRegion(name: string): boolean {
   return excludedRegionNames.has(name)
     || [...excludedRegionNames].some(
@@ -50,6 +56,12 @@ function isExcludedRegion(name: string): boolean {
 function isNoForecastRegion(name: string): boolean {
   return [...noForecastRegionNames].some(
     excludedName => normalizeRegionName(excludedName) === normalizeRegionName(name),
+  )
+}
+
+function isTooManyAttacksRegion(name: string): boolean {
+  return [...tooManyAttacksRegionNames].some(
+    regionName => normalizeRegionName(regionName) === normalizeRegionName(name),
   )
 }
 
@@ -104,10 +116,13 @@ function RegionShape({ feature, fill, crossed, noData }: { feature: Region; fill
   )
 }
 
-export default function RussiaMap({ predictions, threshold }: { predictions: Prediction[]; threshold: number }) {
+export default function RussiaMap({ predictions, threshold, noAlertRegions }: {
+  predictions: Prediction[]
+  threshold: number
+  noAlertRegions: Set<string>
+}) {
   const [regions, setRegions] = useState<Region[]>([])
   const [databaseRegions, setDatabaseRegions] = useState<Set<string>>(new Set())
-  const [noAlertRegions, setNoAlertRegions] = useState<Set<string>>(new Set())
   const [selected, setSelected] = useState<Region | null>(null)
   const [query, setQuery] = useState('')
   const [loadError, setLoadError] = useState(false)
@@ -119,20 +134,6 @@ export default function RussiaMap({ predictions, threshold }: { predictions: Pre
     }).then(data => setRegions(data.features ?? [])).catch(error => {
       if (error.name !== 'AbortError') setLoadError(true)
     })
-    return () => controller.abort()
-  }, [])
-
-  useEffect(() => {
-    const controller = new AbortController()
-    fetch('/api/v1/regions/no-alerts', { signal: controller.signal })
-      .then(response => {
-        if (!response.ok) throw new Error('No-alert regions unavailable')
-        return response.json() as Promise<string[]>
-      })
-      .then(names => setNoAlertRegions(new Set(names.map(normalizeRegionName))))
-      .catch(error => {
-        if (error.name !== 'AbortError') setNoAlertRegions(new Set())
-      })
     return () => controller.abort()
   }, [])
 
@@ -164,15 +165,18 @@ export default function RussiaMap({ predictions, threshold }: { predictions: Pre
   )
   const getPrediction = (regionName?: string) =>
     isExcludedRegion(regionName ?? '')
+      || noAlertRegions.has(normalizeRegionName(regionName ?? ''))
       ? undefined
       : predictionsByRegion.get(normalizeRegionName(regionName ?? ''))
   const getColor = (regionName?: string) => {
+    if (isTooManyAttacksRegion(regionName ?? '')) return tooManyAttacksColor
     const prediction = getPrediction(regionName)
     return prediction ? getHeatmapColor(prediction.probability) : unavailableColor
   }
   const selectedPrediction = selected
     ? getPrediction(selected.properties.region)
     : undefined
+  const selectedIsTooManyAttacks = isTooManyAttacksRegion(selected?.properties.region ?? '')
   const isKnownDatabaseRegion = (regionName?: string) =>
     databaseRegions.has(normalizeRegionName(regionName ?? ''))
   const isNoAlertRegion = (regionName?: string) =>
@@ -210,10 +214,13 @@ export default function RussiaMap({ predictions, threshold }: { predictions: Pre
           const name = String(geo.properties?.region ?? '')
           const fill = getColor(name)
           const prediction = getPrediction(name)
-          const crossed = Boolean(prediction && prediction.probability > threshold)
-          const noData = isExcludedRegion(name)
+          const tooManyAttacks = isTooManyAttacksRegion(name)
+          const crossed = !tooManyAttacks && Boolean(prediction && prediction.probability > threshold)
+          const noData = !tooManyAttacks && (
+            isExcludedRegion(name)
             || isNoForecastRegion(name)
             || isNoAlertRegion(name)
+          )
 
           return (
             <Fragment key={geo.rsmKey}>
@@ -252,6 +259,50 @@ export default function RussiaMap({ predictions, threshold }: { predictions: Pre
       </>
   )}
 </Geographies>
+        <Geographies geography={mapOnlyRegionsGeoUrl}>
+          {({ geographies }) => (
+            <>
+              <defs>
+                <pattern id="map-only-region-hatch" width="5" height="5" patternUnits="userSpaceOnUse">
+                  <line x1="0" y1="2.5" x2="5" y2="2.5" stroke="#263b50" strokeWidth="1.5" />
+                </pattern>
+              </defs>
+              {geographies.map(geo => {
+                const name = String(geo.properties?.name_ru ?? '')
+                const tooManyAttacks = isTooManyAttacksRegion(name)
+
+                return (
+                  <Fragment key={`map-only-${geo.rsmKey}`}>
+                    <Geography
+                      geography={geo}
+                      className="map-only-region-geography"
+                      fill={tooManyAttacks ? tooManyAttacksColor : unavailableColor}
+                      stroke="#FFFFFF"
+                      strokeWidth={0.5}
+                      onClick={() => {
+                        const geometry = geo.geometry
+                        if (geometry.type !== 'Polygon' && geometry.type !== 'MultiPolygon') return
+                        setSelected({
+                          type: 'Feature',
+                          properties: { region: name },
+                          geometry,
+                        })
+                      }}
+                    />
+                    {!tooManyAttacks && (
+                      <Geography
+                        geography={geo}
+                        fill="url(#map-only-region-hatch)"
+                        stroke="none"
+                        pointerEvents="none"
+                      />
+                    )}
+                  </Fragment>
+                )
+              })}
+            </>
+          )}
+        </Geographies>
         <Marker coordinates={[100, 62]} pointerEvents="none">
           <g>
             <animateMotion
@@ -275,6 +326,15 @@ export default function RussiaMap({ predictions, threshold }: { predictions: Pre
     <div className="attack-map-legend" role="img" aria-label="Условные обозначения карты">
       <div className="attack-map-legend-item">
         <svg className="attack-map-legend-swatch" viewBox="0 0 34 34" aria-hidden="true">
+          <rect width="34" height="34" fill={tooManyAttacksColor} stroke="#263b50" strokeWidth="1" />
+        </svg>
+        <span>
+          Черный цвет
+          <strong>Слишком много атак</strong>
+        </span>
+      </div>
+      <div className="attack-map-legend-item">
+        <svg className="attack-map-legend-swatch" viewBox="0 0 34 34" aria-hidden="true">
           <defs>
             <pattern id="attack-hatch-legend" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(35)">
               <line x1="0" y1="0" x2="0" y2="5" stroke="#263b50" strokeWidth="1.5" />
@@ -284,8 +344,8 @@ export default function RussiaMap({ predictions, threshold }: { predictions: Pre
           <rect width="34" height="34" fill="url(#attack-hatch-legend)" />
         </svg>
         <span>
-          Перечёркнутый регион
-          <strong>вероятность атаки выше порога ({(threshold * 100).toFixed(1)}%)</strong>
+          Диагональная штриховка
+          <strong>Вероятность атаки выше порога ({(threshold * 100).toFixed(1)}%)</strong>
         </span>
       </div>
       <div className="attack-map-legend-item">
@@ -300,10 +360,13 @@ export default function RussiaMap({ predictions, threshold }: { predictions: Pre
         </svg>
         <span>
           Горизонтальная штриховка
-          <strong>в истории не было атак</strong>
+          <strong>В истории не было атак</strong>
         </span>
       </div>
     </div>
+    <p className="map-boundary-attribution">
+      Дополнительные границы: <a href="https://www.geoboundaries.org/" target="_blank" rel="noreferrer">geoBoundaries</a> / OpenStreetMap · ODbL 1.0
+    </p>
     {selected && <div className="region-modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) setSelected(null) }}>
       <section className="region-modal" role="dialog" aria-modal="true" aria-labelledby="region-modal-title">
         <div className="region-modal-header"><div><span className="region-modal-kicker">ВЫБРАННЫЙ РЕГИОН</span><h2 id="region-modal-title">{selected.properties.region}</h2></div><button type="button" className="region-modal-close" aria-label="Закрыть" onClick={() => setSelected(null)}>×</button></div>
@@ -311,18 +374,24 @@ export default function RussiaMap({ predictions, threshold }: { predictions: Pre
           <RegionShape
             feature={selected}
             fill={getColor(selected.properties.region)}
-            crossed={Boolean(selectedPrediction && selectedPrediction.probability > threshold)}
-            noData={isExcludedRegion(selected.properties.region ?? '')
+            crossed={!selectedIsTooManyAttacks && Boolean(selectedPrediction && selectedPrediction.probability > threshold)}
+            noData={!selectedIsTooManyAttacks && (
+              isExcludedRegion(selected.properties.region ?? '')
               || isNoAlertRegion(selected.properties.region ?? '')
               || (isNoForecastRegion(selected.properties.region ?? '')
                 && !selectedPrediction)
               || (isKnownDatabaseRegion(selected.properties.region ?? '')
-                && !selectedPrediction)}
+                && !selectedPrediction)
+            )}
           />
         </div>
         {selectedPrediction ? (
           <p className="region-modal-note">
             Вероятность: {(selectedPrediction.probability * 100).toFixed(1)}%
+          </p>
+        ) : isNoAlertRegion(selected.properties.region ?? '') ? (
+          <p className="region-modal-note">
+            В истории региона не было атак, поэтому вероятность не отображается.
           </p>
         ) : (
           <p className="region-modal-note">Для этого региона нет данных в последнем прогнозе.</p>

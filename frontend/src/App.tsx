@@ -2,8 +2,11 @@
 import { useEffect, useState } from 'react'
 import RussiaMap from './components/RussiaMap'
 import { getHeatmapColor } from './heatmap'
+import { normalizeRegionName } from './regionNames'
 import vkIcon from './assets/vk.png'
 import './App.css'
+
+const emptyRegionSet = new Set<string>()
 
 type Prediction = {
   region: string
@@ -22,6 +25,7 @@ export default function App() {
     'loading' | 'connected' | 'offline'
   >('loading')
   const [predictions, setPredictions] = useState<Prediction[]>([])
+  const [noAlertRegions, setNoAlertRegions] = useState<Set<string> | null>(null)
   const [forecastFor, setForecastFor] = useState<Date | null>(null)
   const [modelVersion, setModelVersion] = useState('')
   const [threshold, setThreshold] = useState(0.5)
@@ -61,9 +65,25 @@ export default function App() {
     }
   }, [])
 
-  const sortedPredictions = [...predictions].sort(
-    (first, second) => second.probability - first.probability,
-  )
+  useEffect(() => {
+    const controller = new AbortController()
+    fetch('/api/v1/regions/no-alerts', { signal: controller.signal })
+      .then(response => {
+        if (!response.ok) throw new Error('No-alert regions unavailable')
+        return response.json() as Promise<string[]>
+      })
+      .then(names => setNoAlertRegions(new Set(names.map(normalizeRegionName))))
+      .catch(error => {
+        if (error.name !== 'AbortError') setNoAlertRegions(new Set())
+      })
+    return () => controller.abort()
+  }, [])
+
+  const sortedPredictions = noAlertRegions
+    ? predictions
+        .filter(prediction => !noAlertRegions.has(normalizeRegionName(prediction.region)))
+        .sort((first, second) => second.probability - first.probability)
+    : []
 
   return (
     <main className="app">
@@ -77,6 +97,7 @@ export default function App() {
           <a href="#atlas">атлас</a>
           <a href="#how-it-works">как это работает</a>
           <a href="#about">о проекте</a>
+          <a href="#project-repository">исходный код</a>
           <a href="#authors">авторы</a>
         </nav>
 
@@ -103,13 +124,13 @@ export default function App() {
           </span>
 
           <h1>
-            drone-<br />
-            <em>prediction.</em>
+            drone<span className="hero-title-dash">-</span><br />
+            <strong>predic<span>t</span>ion.</strong>
           </h1>
 
           <p>
             Вероятностный прогноз по регионам России
-            на основе данных модели.
+            на основе <strong>градиентного бустинга</strong>.
           </p>
 
           <a className="hero-button" href="#atlas">
@@ -147,7 +168,11 @@ export default function App() {
         </div>
 
         <div className="map-container">
-          <RussiaMap predictions={predictions} threshold={threshold} />
+          <RussiaMap
+            predictions={predictions}
+            threshold={threshold}
+            noAlertRegions={noAlertRegions ?? emptyRegionSet}
+          />
         </div>
 
         <div className="heatmap-legend" aria-label="Шкала вероятности">
@@ -158,10 +183,6 @@ export default function App() {
             aria-label="Непрерывная шкала вероятности от низкой к высокой"
           />
           <span>100%</span>
-          <span className="heatmap-no-data">
-            <span className="heatmap-no-data-swatch" />
-            Нет данных
-          </span>
         </div>
 
         <div className="forecast-panel">
@@ -197,8 +218,12 @@ export default function App() {
                 </article>
               ))}
             </div>
-          ) : (
-            !apiError && <p>Ожидаем данные прогноза от API…</p>
+          ) : !apiError && (
+            <p>
+              {noAlertRegions === null || predictions.length === 0
+                ? 'Ожидаем данные прогноза от API…'
+                : 'Для регионов без исторических атак вероятность не отображается.'}
+            </p>
           )}
 
           <p>Вероятность события в ближайшие 24 часа по прогнозу модели.</p>
@@ -268,20 +293,44 @@ export default function App() {
         </h2>
 
         <p className="about-description">
-          drone-prediction — командный исследовательский проект в области машинного обучения,
-          анализа данных и географической визуализации в рамках образовательной программы
-          ГУАП «Прикладной искусственный интеллект и наука о данных».
+          drone-prediction — open-source командный исследовательский проект в области машинного обучения, анализа данных и географической визуализации в рамках образовательной программы ГУАП «Прикладной искусственный интеллект и наука о данных».
         </p>
 
         <p>
           Цифровой атлас вероятностных прогнозов.
-          Не является системой официального оповещения.
+          Не является системой официального оповещения. 
         </p>
+        <p>
+          На надежность прогноза могут сильно влиять <a href="https://habr.com/ru/companies/kozhindev/articles/953158/">дисбаланс атак</a> между регионами и ограниченный набор признаков.
+        </p> 
+      </section>
+
+      <section className="project-repository" id="project-repository" aria-label="Репозиторий проекта">
+        <div className="project-repository-copy">
+          <span className="eyebrow">04 / OPEN-SOURCE PROJECT</span>
+          <h2>исходный код проекта</h2>
+          <p className="project-repository-description">
+            C более подробным описанием программы можно ознакомиться в README.md
+          </p>
+        </div>
+        <a
+          href="https://github.com/M1rv1/drone-prediction"
+          className="project-repository-link"
+          aria-label="Открыть репозиторий проекта на GitHub"
+          target="_blank"
+          rel="noreferrer"
+        >
+          <span className="project-repository-label">
+            GitHub проекта
+            <small>ОТКРЫТЬ РЕПОЗИТОРИЙ</small>
+          </span>
+          <span className="project-repository-arrow" aria-hidden="true">↗</span>
+        </a>
       </section>
 
       <section className="authors" id="authors">
         <span className="eyebrow">
-            04 / PROJECT TEAM
+            05 / PROJECT TEAM
         </span>
 
   <h2>авторы<span>✳</span></h2>
@@ -359,7 +408,46 @@ export default function App() {
   </div>
 </section>
       <footer className="footer">
-        drone-prediction / 2026 · Информационный прогноз, не является официальным оповещением
+  <svg
+    className="footer-word"
+    viewBox="0 0 1000 100"
+    preserveAspectRatio="none"
+    role="img"
+    aria-label="ГУАП2026"
+  >
+    <defs>
+      <linearGradient
+        id="footer-word-gradient"
+        x1="0"
+        y1="0"
+        x2="1"
+        y2="0"
+        spreadMethod="reflect"
+      >
+        <stop offset="0%" stopColor="#6d64ff" />
+        <stop offset="25%" stopColor="#b35cff" />
+        <stop offset="50%" stopColor="#ff6ebc" />
+        <stop offset="75%" stopColor="#6ee7ff" />
+        <stop offset="100%" stopColor="#8b70ff" />
+        <animateTransform
+          attributeName="gradientTransform"
+          type="translate"
+          values="-1 0;1 0;-1 0"
+          dur="26s"
+          repeatCount="indefinite"
+        />
+      </linearGradient>
+    </defs>
+    <text
+      x="0"
+      y="82"
+      textLength="1000"
+      lengthAdjust="spacingAndGlyphs"
+      fill="url(#footer-word-gradient)"
+    >
+      ГУАП2026
+    </text>
+  </svg>
       </footer>
     </main>
   )
