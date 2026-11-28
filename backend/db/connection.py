@@ -5,6 +5,7 @@ Provides context managers for read/write connections with proper configuration.
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Generator, Optional
+import time
 
 import pandas as pd
 
@@ -29,7 +30,20 @@ def get_connection(
         DuckDB connection with proper configuration.
     """
     path = str(db_path or settings.db_path)
-    con = duckdb.connect(path, read_only=read_only)
+    con = None
+    if read_only:
+        con = duckdb.connect(path, read_only=True)
+    else:
+        last_error = None
+        for attempt in range(20):
+            try:
+                con = duckdb.connect(path, read_only=False)
+                break
+            except (duckdb.IOException, duckdb.Error) as error:
+                last_error = error
+                time.sleep(0.25)
+        if con is None:
+            raise last_error or RuntimeError(f"Не удалось открыть БД для записи: {path}")
 
     # Set timezone for consistent timestamp handling
     con.execute(f"SET TimeZone = '{settings.timezone}'")

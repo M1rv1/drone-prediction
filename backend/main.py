@@ -35,7 +35,7 @@ async def lifespan(app: FastAPI):
 
     # Initialize database schema
     print("[main] Running Stage 1.1: Initializing database schema...")
-    init_db()
+    target_column_added = init_db()
 
     with get_read_connection() as con:
         actual_is_empty = con.execute(
@@ -48,6 +48,22 @@ async def lifespan(app: FastAPI):
     else:
         print("[main] actual already has data; skipping historical initialization.")
 
+    if not actual_is_empty:
+        target_column = '"' + settings.target_col.replace('"', '""') + '"'
+        with get_read_connection() as con:
+            target_label_count = con.execute(
+                f"SELECT COUNT({target_column}) FROM actual"
+            ).fetchone()[0]
+
+        if target_column_added or target_label_count == 0:
+            print(
+                f"[main] Backfilling target labels for "
+                f"{settings.horizon_hours}-hour horizon..."
+            )
+            from backend.pipeline.get_dodep_ds import backfill_ready_targets
+
+            await asyncio.to_thread(backfill_ready_targets, settings.db_path)
+
     model_artifacts_missing = (
         not settings.model_path.is_file()
         or not settings.threshold_path.is_file()
@@ -58,13 +74,13 @@ async def lifespan(app: FastAPI):
         start_initial_training()
     else:
         print("[main] Existing model artifacts found; skipping initial training.")
-
     print("[main] Running Stage 1.3: Appending recent data...")
     try:
         rows_added = await append_recent_data_async()
         print(f"[main] Recent data append completed ({rows_added} rows)")
     except Exception as e:
         print(f"[main] Incremental data append failed (non-fatal): {e}")
+
 
     # Schedule periodic jobs
     print("[main] Setting up scheduler...")

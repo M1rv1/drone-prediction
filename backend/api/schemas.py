@@ -6,6 +6,8 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, ConfigDict
 
+from backend.config import HORIZON_HOURS
+
 
 class APIModel(BaseModel):
     model_config = ConfigDict(protected_namespaces=())
@@ -14,7 +16,12 @@ class APIModel(BaseModel):
 class Prediction(APIModel):
     """Single region prediction."""
     region: str = Field(..., description="Subject of RF name")
-    probability: float = Field(..., ge=0.0, le=1.0, description="P(attack in next 20h)")
+    probability: float = Field(
+        ...,
+        ge=0.0,
+        le=1.0,
+        description=f"P(attack in next {HORIZON_HOURS}h)",
+    )
     risk_level: Literal["low", "medium", "high"] = Field(..., description="Risk category for heatmap")
 
 
@@ -22,6 +29,7 @@ class PredictionsResponse(APIModel):
     """Response for GET /predictions."""
     model_version: str = Field(..., description="Model version/hash")
     forecast_for: datetime = Field(..., description="Forecast timestamp (MSK)")
+    threshold: float = Field(..., ge=0.0, le=1.0, description="Model positive-prediction threshold")
     predictions: list[Prediction]
 
     model_config = ConfigDict(

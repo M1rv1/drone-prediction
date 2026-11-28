@@ -18,6 +18,7 @@ from backend.config import (
     TARGET_COL,
     EXCLUDED_REGIONS,
     MIN_VALIDATION_PRECISION,
+    TARGET_VALIDATION_RECALL,
 )
 from backend.db import get_read_connection, get_write_connection
 
@@ -133,7 +134,9 @@ def _full_retrain(model_version: str, trigger: str) -> dict:
     # Rolling time splits
     ready_df = df[df[TARGET_COL].notna()].copy()
     if ready_df.empty:
-        raise ValueError("В actual нет строк с готовым will_start_next_20h")
+        raise ValueError(
+            f"В actual нет строк с готовым таргетом {TARGET_COL!r}"
+        )
 
     latest_ready_dt = ready_df["_dt"].max().floor("h")
     TEST_START = (latest_ready_dt - pd.DateOffset(months=1)).floor("h")
@@ -191,13 +194,18 @@ def _full_retrain(model_version: str, trigger: str) -> dict:
 
     # Features
     CAT_FEATURES = ["region", "lunar_phase"]
-    FEATURES = [c for c in train_df.columns if c not in [
-        TARGET_COL,
-        "date",
-        "_dt",
-        "hour",
-        "exp_time_weight",
-    ]]
+    FEATURES = [
+        column
+        for column in train_df.columns
+        if column not in {
+            TARGET_COL,
+            "date",
+            "_dt",
+            "hour",
+            "exp_time_weight",
+        }
+        and not column.startswith("will_start_next_")
+    ]
 
     # Create pools
     train_pool = Pool(
@@ -314,7 +322,7 @@ def _full_retrain(model_version: str, trigger: str) -> dict:
     # Compare with the current model on exactly the same test rows
     old_metrics = _evaluate_current_model(test_pool, test_df, TARGET_COL)
     candidate_accepted = (
-        precision_for_comparison >= MIN_VALIDATION_PRECISION
+        recall_for_comparison >= TARGET_VALIDATION_RECALL
         and recall_for_comparison >= old_metrics["recall"]
         and precision_for_comparison >= old_metrics["precision"]
         and test_prauc >= old_metrics["prauc"]
@@ -353,7 +361,11 @@ def _full_retrain(model_version: str, trigger: str) -> dict:
     model.save_model(str(model_path))
     with open(threshold_path, "w") as f:
         json.dump(
-            {"threshold": float(threshold), "model_version": model_version},
+            {
+                "threshold": float(threshold),
+                "model_version": model_version,
+                "target_recall": TARGET_VALIDATION_RECALL,
+            },
             f,
             indent=2,
         )
@@ -389,19 +401,25 @@ def _full_retrain(model_version: str, trigger: str) -> dict:
 
 def _next_model_version() -> str:
     """Return the next sequential model label, e.g. Prediction_2."""
-    current_version = "Prediction_1"
+    current_number = 1
     if settings.threshold_path.is_file():
         try:
             with settings.threshold_path.open("r", encoding="utf-8") as file:
                 metadata = json.load(file)
             candidate = metadata.get("model_version", "")
-            if isinstance(candidate, str) and re.fullmatch(r"Prediction_\d+", candidate):
-                current_version = candidate
+            if isinstance(candidate, str):
+                horizon_match = re.fullmatch(
+                    rf"Prediction_{HORIZON_HOURS}h_(\d+)",
+                    candidate,
+                )
+                legacy_match = re.fullmatch(r"Prediction_(\d+)", candidate)
+                match = horizon_match or legacy_match
+                if match:
+                    current_number = int(match.group(1))
         except (OSError, json.JSONDecodeError):
             pass
 
-    current_number = int(current_version.rsplit("_", 1)[1])
-    return f"Prediction_{current_number + 1}"
+    return f"Prediction_{HORIZON_HOURS}h_{current_number + 1}"
 
 
 def _evaluate_current_model(test_pool, test_df: pd.DataFrame, target_col: str) -> dict:
@@ -447,7 +465,7 @@ def _evaluate_current_model(test_pool, test_df: pd.DataFrame, target_col: str) -
 
 
 def _find_optimal_threshold(model, val_pool, val_target) -> float:
-    """Find threshold that maximizes recall while maintaining min precision."""
+    """Require recall >= 75% and maximize precision among eligible thresholds."""
     probs = model.predict_proba(val_pool)[:, 1]
     y_true = val_target.values
 
@@ -457,24 +475,43 @@ def _find_optimal_threshold(model, val_pool, val_target) -> float:
     y_sorted = y_true[order]
 
     # Cumulative counts
-    cum_pred = np.arange(1, len(y_sorted) + 1)
     cum_tp = np.cumsum(y_sorted)
+    if y_true.sum() <= 0:
+        raise ValueError("Validation split has no positive targets.")
 
+    # Keep one candidate at the end of each probability group.
+    group_ends = np.r_[np.flatnonzero(np.diff(probs_sorted) != 0), len(probs_sorted) - 1]
+    candidate_probs = probs_sorted[group_ends]
+    cum_pred = group_ends + 1
+    cum_tp = cum_tp[group_ends]
     precision = cum_tp / cum_pred
-    recall = cum_tp / y_true.sum() if y_true.sum() > 0 else 0
+    recall = cum_tp / y_true.sum()
 
-    # Find thresholds meeting minimum precision
-    eligible = precision >= MIN_VALIDATION_PRECISION
+    eligible = recall >= TARGET_VALIDATION_RECALL
     if not eligible.any():
-        # Fallback: use threshold giving best precision
-        best_idx = np.argmax(precision)
-        return float(probs_sorted[best_idx])
+        raise ValueError(
+            f"No validation threshold reaches recall "
+            f"{TARGET_VALIDATION_RECALL:.0%}; best observed recall is "
+            f"{float(recall.max()):.2%}."
+        )
 
-    # Among eligible, pick one with highest recall
     eligible_indices = np.where(eligible)[0]
-    best_idx = eligible_indices[np.argmax(recall[eligible_indices])]
+    sort_keys = (
+        -candidate_probs[eligible_indices],
+        -recall[eligible_indices],
+        -precision[eligible_indices],
+    )
+    best_idx = eligible_indices[
+        np.lexsort(sort_keys)[0]
+    ]
 
-    return float(probs_sorted[best_idx])
+    threshold = float(candidate_probs[best_idx])
+    print(
+        f"[retrain] Validation threshold={threshold:.5f}, "
+        f"precision={precision[best_idx]:.5f}, recall={recall[best_idx]:.5f}, "
+        f"recall minimum={TARGET_VALIDATION_RECALL:.0%}"
+    )
+    return threshold
 
 
 def _backup_model(model_version: str) -> None:

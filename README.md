@@ -1,6 +1,12 @@
 # drone prediction
 
-Проект для прогнозирования появления воздушной опасности со стороны БПЛА по регионам Российской Федерации на ближайшие 20 часов.
+Проект для прогнозирования появления воздушной опасности со стороны БПЛА по регионам Российской Федерации на настраиваемый горизонт (20 часов по умолчанию).
+
+python -m backend.model.initial_training
+
+python -m backend.main     
+
+docker compose -f deploy/docker-compose.yml up -d --build --no-deps --force-recreate drone-frontend
 
 Платформа состоит из backend-сервиса на FastAPI, модели CatBoost, базы DuckDB и веб-интерфейса тепловой карты.
 
@@ -110,6 +116,7 @@ OPENAI_API_KEY=
 OPENAI_BASE_URL=
 OPENAI_MODEL=gpt-6-luna
 DB_PATH=C:\абсолютный\путь\к\проекту\!DB\DataBase.duckdb
+HORIZON_HOURS=20
 
 CATBOOST_TASK_TYPE=GPU
 CATBOOST_DEVICES=0
@@ -128,7 +135,7 @@ RISK_MEDIUM_THRESHOLD=0.6
 | `OPENAI_API_KEY` | нет | Ключ OpenAI-совместимого API |
 | `OPENAI_MODEL` | `gpt-6-luna` | Модель для обработки Telegram-текстов |
 | `HORIZON_HOURS` | `20` | Горизонт прогнозирования |
-| `TARGET_COL` | `will_start_next_20h` | Имя целевой переменной |
+| Целевая переменная | `will_start_next_<HORIZON_HOURS>h` | Имя формируется автоматически из горизонта |
 | `CATBOOST_TASK_TYPE` | `GPU` | Устройство CatBoost: `GPU` или `CPU` |
 | `CATBOOST_DEVICES` | `0` | Номер GPU |
 | `HOURLY_CYCLE_MINUTE` | `5` | Минута запуска почасового пайплайна |
@@ -192,7 +199,7 @@ python -m backend.orchestrator.append_recent
 
 ## Pipeline прогнозирования
 
-Основная целевая переменная: `will_start_next_20h`.
+Целевая переменная формируется автоматически: `will_start_next_<HORIZON_HOURS>h`.
 
 Она принимает значение `1`, если в регионе считается начавшейся угроза после периода не менее трех часов без прежних событий. Целевая переменная строится на основе данных Telegram.
 
@@ -218,10 +225,12 @@ Docker Compose монтирует `backend/!stabledata/` внутрь конте
 
 ### Модель
 
-- файл модели: `backend/model/air_prediction_will_start_next_20h.cbm`;
-- порог классификации: `backend/model/threshold_will_start_next_20h.json`.
+- файл модели: `backend/model/air_prediction_will_start_next_<HORIZON_HOURS>h.cbm`;
+- порог классификации: `backend/model/threshold_will_start_next_<HORIZON_HOURS>h.json`.
 
 При переобучении эти файлы должны оставаться синхронизированными.
+При изменении `HORIZON_HOURS` backend добавляет соответствующий столбец таргета,
+заполняет готовые исторические метки из `alert` и обучает отдельную модель.
 
 Из обучения исключены четыре приграничных региона:
 
@@ -254,7 +263,7 @@ Docker Compose монтирует `backend/!stabledata/` внутрь конте
 | `date` | `DATE` | Дата по Москве |
 | `hour` | `BIGINT` | Час от `0` до `23` |
 | `alert` | `INT8` | Факт опасности |
-| `will_start_next_20h` | `INT8` | Целевая переменная |
+| `will_start_next_<HORIZON_HOURS>h` | `INT8` | Целевая переменная для настроенного горизонта |
 | `exp_time_weight` | `DOUBLE` | Экспоненциальный вес строки |
 
 Дополнительные признаки добавляются pipeline динамически.
@@ -269,7 +278,7 @@ Docker Compose монтирует `backend/!stabledata/` внутрь конте
 (region, forecast_date, forecast_hour, model_version)
 ```
 
-Вероятность находится в диапазоне от `0` до `1` и обозначает вероятность начала опасности в следующие 20 часов.
+Вероятность находится в диапазоне от `0` до `1` и обозначает вероятность начала опасности в следующие `HORIZON_HOURS` часов.
 
 ### Таблица `metrics_log`
 

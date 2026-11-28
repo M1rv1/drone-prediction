@@ -1,0 +1,1223 @@
+
+#root {
+  min-height: 100vh;
+  width: 100%;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: #ffffff;
+  color: #28313b;
+  font-family: Inter, Arial, sans-serif;
+}
+
+.app {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.header {
+  height: 76px;
+  padding: 0 6%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid #f0f1f3;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.brand-icon {
+  color: #a8b9d8;
+  font-size: 26px;
+}
+
+.header-status {
+  font-size: 13px;
+  color: #98a1ac;
+}
+
+.content {
+  width: min(1200px, 90%);
+  margin: 0 auto;
+  flex: 1;
+  padding: 58px 0 35px;
+}
+
+.intro {
+  text-align: center;
+}
+
+.eyebrow {
+  color: #9aaac2;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 3px;
+}
+
+.intro h1 {
+  font-size: clamp(28px, 4vw, 42px);
+  font-weight: 600;
+  margin: 16px 0;
+  letter-spacing: -1px;
+}
+
+.intro p {
+  color: #929ba6;
+  font-size: 15px;
+  line-height: 1.7;
+}
+
+.map-container {
+  margin-top: 45px;
+  min-height: 420px;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+
+.map-placeholder {
+  text-align: center;
+  color: #a2adba;
+}
+
+.map-placeholder > span {
+  font-size: 55px;
+  color: #b8c8df;
+}
+
+.map-placeholder h2 {
+  font-size: 20px;
+  font-weight: 500;
+}
+
+.map-placeholder p {
+  font-size: 14px;
+}
+
+.legend {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 25px;
+  margin-top: 25px;
+  color: #788390;
+  font-size: 13px;
+}
+
+.legend > div {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.green {
+  background: #b8dfc5;
+}
+
+.yellow {
+  background: #f4dfa0;
+}
+
+.red {
+  background: #e9b0b7;
+}
+
+.footer {
+  padding: 24px;
+  text-align: center;
+  font-size: 12px;
+  color: #aab1ba;
+  border-top: 1px solid #f0f1f3;
+}
+
+@media (max-width: 600px) {
+  .header {
+    padding: 0 20px;
+  }
+
+  .header-status {
+    display: none;
+  }
+
+  .content {
+    padding-top: 40px;
+  }
+
+  .map-container {
+    min-height: 320px;
+  }
+}
+.russia-map {
+  width: 100%;
+  max-width: 1200px;
+  margin: 0 auto;
+}
+
+.russia-map svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+/* Search and region detail overlay */
+.region-search { position: relative; max-width: 440px; margin: 0 auto 22px; z-index: 3; }
+.region-search label { display: block; font-size: 13px; color: #788390; margin-bottom: 8px; }
+.region-search input { width: 100%; border: 1px solid #e3e7ec; border-radius: 12px; padding: 13px 16px; font: inherit; background: #fff; color: #28313b; outline-color: #a8b9d8; }
+.region-search-results { position: absolute; top: 100%; left: 0; right: 0; background: #fff; border: 1px solid #e3e7ec; border-radius: 12px; margin-top: 5px; box-shadow: 0 12px 30px #25344b18; max-height: 300px; overflow: auto; }
+.region-search-results button { display: block; width: 100%; border: 0; background: #fff; text-align: left; padding: 11px 15px; color: #28313b; cursor: pointer; font: inherit; }
+.region-search-results button:hover { background: #f4f7fb; }
+.region-search-results span { display: block; padding: 13px 15px; color: #788390; }
+.region-modal-backdrop { position: fixed; inset: 0; z-index: 100; background: #18233280; display: flex; align-items: center; justify-content: center; padding: 20px; }
+.region-modal { width: min(700px, 100%); background: #fff; border-radius: 22px; padding: 26px; box-shadow: 0 20px 70px #101a2638; }
+.region-modal-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+.region-modal-kicker { font-size: 10px; color: #9aaac2; letter-spacing: 2px; font-weight: 700; }
+.region-modal h2 { margin: 8px 0 0; font-size: clamp(20px, 3vw, 29px); }
+.region-modal-close { border: 0; background: #f3f5f8; color: #596675; border-radius: 50%; width: 38px; height: 38px; font-size: 27px; cursor: pointer; line-height: 1; }
+.region-preview-container { margin-top: 20px; background: #f8fafc; border-radius: 16px; display: flex; align-items: center; justify-content: center; }
+.region-preview { width: 100%; height: auto; max-height: 350px; }
+.region-modal-note { color: #8995a3; font-size: 12px; text-align: center; margin: 18px 0 0; }
+/* Убираем рамку фокуса на интерактивной карте */
+.russia-map svg,
+.russia-map svg:focus,
+.russia-map svg:focus-visible,
+.russia-map path,
+.russia-map path:focus,
+.russia-map path:focus-visible,
+.russia-map g:focus {
+  outline: none !important;
+  box-shadow: none !important;
+}
+:root{scroll-behavior:smooth}body{background:#f8f6ee;color:#15191f}a{color:inherit;text-decoration:none}.header{height:64px;background:#f8f6ee;border-bottom:1px solid #c9c7be;position:sticky;top:0;z-index:10}.brand{font-size:26px;letter-spacing:-2px}.brand span,.intro h2 span{color:#789dd0}.header nav{display:flex;gap:30px;font-weight:700}.hero{position:relative;overflow:hidden;min-height: min(760px,85vh);display:grid;place-items:center;background:radial-gradient(ellipse at 70% 30%,#30465b 0%,#15222e 35%,#10151d 75%);color:#f8f6ee;padding:80px 24px}.hero-grid{position:absolute;inset:0;opacity:.16;background-image:linear-gradient(#9ab4ca55 1px,transparent 1px),linear-gradient(90deg,#9ab4ca55 1px,transparent 1px);background-size:56px 56px;mask-image:radial-gradient(ellipse,#000,transparent 80%)}.hero-copy{position:relative;z-index:1;text-align:center;animation:appear 1s both}.hero h1{font-size:clamp(70px,12vw,180px);line-height:.78;letter-spacing:-.085em;margin:40px 0;font-weight:800}.hero em,.about em{font-family:Georgia,serif;font-weight:400;letter-spacing:-.06em}.hero p{max-width:420px;margin:30px auto;line-height:1.6;color:#d2dbe3}.hero-button{display:inline-block;background:#789dd0;color:#10151d;padding:15px 24px;border-radius:30px;font-weight:700}.orbit{position:absolute;width: min(78vw,850px);aspect-ratio:1;border:1px solid #a9c7e344;border-radius:50%;transform:rotate(-20deg) scaleY(.65);animation:orbit 28s linear infinite;pointer-events:none}.orbit span{position:absolute;top:12%;left:12%;font-size:35px;color:#d4e7ff;text-shadow:0 0 25px #8bbcff}.hero-side,.hero-bottom{position:absolute;font-size:10px;letter-spacing:3px;color:#b0c0d1}.hero-side{right:5%;top:12%}.hero-bottom{left:5%;bottom:5%}.content{padding:85px 0 65px;scroll-margin-top:65px}.intro{text-align:left}.intro h2,.about h2{font-size:clamp(48px,8vw,110px);line-height:.95;letter-spacing:-.075em;margin:18px 0;font-weight:800}.intro p{color:#535a61}.demo-notice{border-top:1px solid #bcbcb3;padding-top:16px;font-size:12px;letter-spacing:1px;margin-top:30px}.map-container{margin-top:30px;animation:appear 1.2s both}.region-search{margin-left:0}.region-search input{background:#fffdf7;border-radius:4px}.region-modal-backdrop{backdrop-filter:blur(5px);animation:fade .3s both}.region-modal{background:#f8f6ee;animation:appear .4s both;max-height:90vh;overflow:auto}.region-preview-container{background:#eeece3}.region-preview{animation:fade .65s both}.russia-map path{transition:fill .25s}.about{background:#10151d;color:#f8f6ee;padding:80px max(5%,calc((100% - 1200px)/2));scroll-margin-top:65px}.about p{color:#b6c4d2}.footer {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  background: #10151d;
+  color: #fff;
+  border-color: #39434c;
+}
+
+.footer-word {
+  display: block;
+  width: 100%;
+  height: clamp(36px, 5vw, 80px);
+}
+
+.footer-word text {
+  fill: url(#footer-word-gradient);
+  font-family: Inter, Snell Roundhand, sans-serif;
+  font-size: 100px;
+  font-weight: 800;
+}@keyframes appear{from{opacity:0;transform:translateY(16px)}to{opacity:1;transform:translateY(0)}}@keyframes fade{from{opacity:0}to{opacity:1}}@keyframes orbit{from{transform:rotate(0deg) scaleY(.65)}to{transform:rotate(360deg) scaleY(.65)}}@media(max-width:600px){.header nav{gap:12px;font-size:13px}.hero{min-height:70vh}.map-container{min-height:0}.hero-side{display:none}}@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+/* ===== ATLAS / EDITORIAL DESIGN ===== */
+
+.map-container {
+  position: relative;
+  display: block;
+  padding: 30px;
+  margin-top: 35px;
+  border: 1px solid #c9c7be;
+  background-color: #f3f1e8;
+  background-image:
+    linear-gradient(#789dd018 1px, transparent 1px),
+    linear-gradient(90deg, #789dd018 1px, transparent 1px);
+  background-size: 40px 40px;
+}
+
+.map-container::before {
+  content: "01 / GEOGRAPHIC ATLAS";
+  display: block;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 3px;
+  color: #789dd0;
+  margin-bottom: 25px;
+}
+
+.map-container::after {
+  content: "✳  AIRALERT / VISUAL STUDY";
+  display: block;
+  text-align: right;
+  font-size: 10px;
+  letter-spacing: 2px;
+  color: #789dd0;
+  margin-top: 15px;
+}
+
+.region-search input {
+  border: 1px solid #bcbcb3;
+  padding: 14px 18px;
+  background: #f8f6ee;
+}
+
+.legend {
+  justify-content: space-between;
+  gap: 20px;
+  margin-top: 25px;
+  padding: 22px 0;
+  border-top: 1px solid #c9c7be;
+  border-bottom: 1px solid #c9c7be;
+}
+
+.legend > div {
+  flex: 1;
+  font-weight: 600;
+  color: #15191f;
+}
+
+.legend .dot {
+  width: 30px;
+  height: 12px;
+  border-radius: 2px;
+}
+
+/* Region lightbox */
+
+.region-modal {
+  border-radius: 4px;
+  padding: 35px;
+  border: 1px solid #c9c7be;
+}
+
+.region-modal h2 {
+  font-size: clamp(26px, 4vw, 42px);
+  font-weight: 800;
+  letter-spacing: -0.05em;
+  line-height: 1.1;
+}
+
+.region-preview-container {
+  border-radius: 0;
+  background-color: #eeece3;
+  background-image:
+    linear-gradient(#789dd020 1px, transparent 1px),
+    linear-gradient(90deg, #789dd020 1px, transparent 1px);
+  background-size: 30px 30px;
+}
+
+.region-modal-close {
+  background: #15191f;
+  color: #f8f6ee;
+  flex-shrink: 0;
+  transition: transform 0.3s;
+}
+
+.region-modal-close:hover {
+  transform: rotate(90deg);
+}
+
+@media (max-width: 600px) {
+  .map-container {
+    padding: 15px;
+  }
+
+  .region-modal {
+    padding: 20px;
+  }
+
+  .legend {
+    gap: 12px;
+    font-size: 11px;
+  }
+}
+/* Декоративный спутник над картой */
+
+.russia-map {
+  position: relative;
+}
+
+.attack-map-legend {
+  position: absolute;
+  left: 18px;
+  right: auto;
+  bottom: 2px;
+  z-index: 4;
+  display: grid;
+  gap: 8px;
+  max-width: 260px;
+  padding: 10px 12px;
+  border: 1px solid #c9c7be;
+  background: #f8f6eef0;
+  color: #53606c;
+  font-size: 11px;
+  line-height: 1.35;
+  box-shadow: 0 8px 20px #263b5014;
+  pointer-events: none;
+}
+
+.attack-map-legend-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.attack-map-legend-swatch {
+  width: 34px;
+  height: 34px;
+  flex: 0 0 34px;
+  border: 1px solid #263b50;
+  background: #f8f6ee;
+}
+
+.attack-map-legend strong {
+  display: block;
+  margin-top: 2px;
+  color: #263b50;
+  font-weight: 700;
+}
+
+.map-boundary-attribution {
+  margin: 8px 0 0;
+  color: #6f7a84;
+  font-size: 10px;
+  line-height: 1.4;
+  text-align: right;
+}
+
+.map-boundary-attribution a {
+  color: #4e7199;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.map-orbit {
+  position: absolute;
+  top: 25%;
+  left: 8%;
+  width: 84%;
+  height: 58%;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.map-satellite {
+  position: absolute;
+  offset-path: ellipse(46% 38% at 50% 50%);
+  offset-rotate: 0deg;
+  animation: satellite-flight 24s linear infinite;
+}
+
+.map-satellite span {
+  display: block;
+  font-size: 34px;
+  filter: drop-shadow(0 4px 8px #789dd066);
+  transform: rotate(-15deg);
+}
+
+@keyframes satellite-flight {
+  from {
+    offset-distance: 0%;
+  }
+  to {
+    offset-distance: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .map-satellite {
+    animation: none;
+  }
+}
+.map-satellite {
+  animation-duration: 65s;
+  width: 112px;
+}
+
+.map-satellite img {
+  display: block;
+  width: 112px;
+  height: auto;
+  transform: rotate(-30deg);
+  filter: drop-shadow(0 4px 6px #263b5033);
+}
+/* Исчезающий след спутника */
+
+.satellite-trail {
+  position: absolute;
+  border-radius: 50%;
+  background: #789dd0;
+  offset-path: ellipse(46% 38% at 50% 50%);
+  offset-rotate: 0deg;
+  animation: satellite-flight 65s linear infinite;
+  pointer-events: none;
+  filter: blur(0.5px);
+}
+
+.map-satellite {
+  animation-delay: -4s;
+  z-index: 2;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .satellite-trail {
+    display: none;
+  }
+}
+.satellite-trail {
+  animation-name: satellite-flight, trail-dissolve;
+  animation-duration: 65s, 2.4s;
+  animation-timing-function: linear, ease-out;
+  animation-iteration-count: infinite, infinite;
+}
+
+@keyframes trail-dissolve {
+  0% {
+    scale: 1;
+    filter: blur(0px);
+  }
+
+  60% {
+    scale: 0.6;
+    filter: blur(1px);
+  }
+
+  100% {
+    scale: 0;
+    filter: blur(2px);
+  }
+}
+.satellite-trail {
+  width: 4px;
+  height: 4px;
+  opacity: 0;
+  offset-path: ellipse(46% 38% at 50% 50%);
+  offset-rotate: 0deg;
+  background: #789dd0;
+  border-radius: 50%;
+  animation: trail-fade 65s linear infinite;
+  filter: none;
+}
+
+@keyframes trail-fade {
+  0% {
+    opacity: 0.8;
+    scale: 1;
+  }
+
+  3% {
+    opacity: 0.35;
+    scale: 0.7;
+  }
+
+  6% {
+    opacity: 0;
+    scale: 0.2;
+  }
+
+  100% {
+    opacity: 0;
+    scale: 0.2;
+  }
+}
+
+.map-satellite {
+  animation-duration: 65s;
+  animation-delay: -4s;
+}
+.api-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 1px;
+}
+
+.api-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #aab1ba;
+}
+
+.api-status.connected .api-dot {
+  background: #78b99a;
+  box-shadow: 0 0 8px #78b99670;
+}
+
+.api-status.offline .api-dot {
+  background: #d98b94;
+}
+
+.api-status.loading .api-dot {
+  background: #e5c46e;
+}
+
+@media (max-width: 600px) {
+  .api-status {
+    display: none;
+  }
+}
+/* Demonstration API data */
+
+.demo-data {
+  margin-top: 30px;
+  padding: 28px;
+  border: 1px solid #c9c7be;
+  background: #f1efe6;
+}
+
+.demo-data h3 {
+  font-size: 32px;
+  letter-spacing: -1.5px;
+  margin: 12px 0 25px;
+}
+
+.demo-data-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 24px;
+}
+
+.demo-data-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 20px;
+  background: #f8f6ee;
+  border: 1px solid #d5d3ca;
+}
+
+.demo-data-card span {
+  font-size: 12px;
+  color: #788390;
+}
+
+.demo-data-card strong {
+  font-size: 42px;
+  font-weight: 700;
+  letter-spacing: -2px;
+}
+
+.demo-data-track {
+  height: 5px;
+  background: #e2e0d8;
+}
+
+.demo-data-fill {
+  height: 100%;
+  background: #789dd0;
+  transition: width 0.6s ease;
+}
+
+.demo-data p {
+  margin: 22px 0 0;
+  font-size: 11px;
+  color: #788390;
+}
+
+@media (max-width: 600px) {
+  .demo-data-grid {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+
+  .demo-data {
+    padding: 18px;
+  }
+}
+/* ===== UPDATED EDITORIAL LAYOUT ===== */
+
+/* Компактный главный экран */
+
+.hero {
+  min-height: 380px;
+  padding: 55px 24px;
+}
+
+.hero h1 {
+  font-size: clamp(48px, 7vw, 100px);
+  line-height: 0.85;
+  margin: 24px 0;
+}
+
+.hero-title-dash {
+  display: inline-block;
+  margin-left: 0.09em;
+}
+
+.forecast-panel {
+  margin-top: 30px;
+  padding: 28px;
+  border: 1px solid #c9c7be;
+  background: #f1efe6;
+}
+
+.forecast-panel h3 {
+  margin: 12px 0 25px;
+  font-size: 32px;
+  letter-spacing: -1.5px;
+}
+
+.prediction-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  max-height: 520px;
+  overflow: auto;
+  padding-right: 6px;
+}
+
+.prediction-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid #d5d3ca;
+  background: #f8f6ee;
+}
+
+.prediction-card-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.prediction-card-heading span {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.prediction-card-heading strong {
+  flex: 0 0 auto;
+  font-size: 20px;
+  letter-spacing: -1px;
+}
+
+.risk-badge {
+  align-self: flex-start;
+  padding: 4px 8px;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.risk-low {
+  background: #b8dfc5;
+}
+
+.risk-medium {
+  background: #f4dfa0;
+}
+
+.risk-high {
+  background: #e9b0b7;
+}
+
+.heatmap-legend {
+  display: grid;
+  grid-template-columns: auto minmax(100px, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  margin: 22px 0;
+  color: #53606c;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.heatmap-gradient {
+  height: 14px;
+  border: 1px solid #c9c7be;
+  background: linear-gradient(
+    90deg,
+    #b8dfc5 0%,
+    #f4dfa0 25%,
+    #f3ab77 50%,
+    #e87865 75%,
+    #b8444b 100%
+  );
+}
+
+.prediction-card .demo-data-track {
+  margin-top: auto;
+}
+
+
+
+.api-error {
+  padding: 12px;
+  border: 1px solid #d98b94;
+  color: #7d2631;
+  background: #f8e7e9;
+}
+
+@media (max-width: 800px) {
+  .prediction-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 600px) {
+  .forecast-panel {
+    padding: 18px;
+  }
+
+  .prediction-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.hero p {
+  margin: 20px auto;
+}
+
+.hero .orbit {
+  width: min(60vw, 600px);
+}
+
+/* Увеличенный демонстрационный атлас */
+
+.content {
+  width: min(1600px, 90%);
+  padding: 55px 0 65px;
+}
+
+.intro h2 {
+  font-size: clamp(36px, 5vw, 76px);
+}
+
+.russia-map {
+  max-width: none;
+}
+
+.map-container::after {
+  content: "✳ DRONE-PREDICTION / VISUAL STUDY";
+}
+
+/* Новые информационные разделы */
+
+section#how,
+section#how-it-works,
+section#authors {
+  width: min(1600px, 90%);
+  margin: 0 auto;
+  padding: 70px 0;
+  scroll-margin-top: 65px;
+}
+
+section#how h2,
+section#how-it-works h2,
+section#authors h2 {
+  font-size: clamp(36px, 5vw, 76px);
+  font-weight: 800;
+  line-height: 0.95;
+  letter-spacing: -0.065em;
+  margin: 20px 0;
+}
+
+section#how em,
+section#how-it-works em {
+  font-family: Georgia, serif;
+  font-weight: 400;
+}
+
+section#authors h2 span {
+  color: #789dd0;
+}
+
+/* Мобильная адаптация */
+
+@media (max-width: 600px) {
+  .hero {
+    min-height: 340px;
+    padding: 45px 16px;
+  }
+
+  .hero h1 {
+    font-size: clamp(44px, 11vw, 65px);
+  }
+
+  .hero-bottom {
+    font-size: 8px;
+  }
+
+  .content {
+    width: 94%;
+    padding: 40px 0;
+  }
+
+  .header nav {
+    gap: 8px;
+    font-size: 10px;
+  }
+
+  .brand {
+    font-size: 16px;
+    letter-spacing: -1px;
+  }
+
+  section#how,
+  section#how-it-works,
+  section#authors {
+    padding: 40px 0;
+  }
+}
+/* ===== TEAM SECTION ===== */
+
+.authors {
+  width: 90%;
+  max-width: 1600px;
+  margin: 0 auto;
+  padding: 90px 0;
+}
+
+.authors h2 {
+  font-size: clamp(56px, 8vw, 110px);
+  font-weight: 800;
+  letter-spacing: -0.07em;
+  margin: 25px 0 10px;
+}
+
+.authors h2 span {
+  color: #789dd0;
+  margin-left: 12px;
+}
+
+.authors-intro {
+  font-size: 19px;
+  margin-bottom: 45px;
+}
+
+.about-description {
+  max-width: 1180px;
+  text-align: left;
+  line-height: 1.55;
+}
+
+.team-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 16px;
+}
+
+.team-card {
+  padding: 32px;
+  border: 1px solid #c9c7be;
+  background: #f1efe6;
+  transition: background 0.3s, transform 0.3s;
+}
+
+.team-card:hover {
+  background: #eae7dc;
+  transform: translateY(-4px);
+}
+
+.team-card span {
+  color: #789dd0;
+  font-size: 11px;
+  letter-spacing: 2px;
+}
+
+.team-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.team-card-top .team-leader {
+  padding: 7px 9px;
+  border: 1px solid #789dd0;
+  border-radius: 999px;
+  background: #789dd018;
+  color: #4e7199;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 1.4px;
+  white-space: nowrap;
+}
+
+.team-role-list {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.team-card-content {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.team-socials {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  margin-bottom: 2px;
+}
+
+.team-social-link {
+  display: grid;
+  width: 38px;
+  height: 38px;
+  place-items: center;
+  border: 1px solid #bbc4ce;
+  border-radius: 50%;
+  background: #f8f6ee;
+  transition: transform 0.2s, background 0.2s, border-color 0.2s;
+}
+
+.team-social-link:hover {
+  transform: translateY(-3px);
+  border-color: #789dd0;
+  background: #fff;
+}
+
+.team-social-link svg {
+  width: 18px;
+  height: 18px;
+  fill: #4e7199;
+}
+
+.project-repository {
+  display: grid;
+  width: min(1600px, 90%);
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  margin: 0 auto;
+  padding: 34px 0;
+  border-bottom: 1px solid #c9c7be;
+}
+
+.project-repository-copy {
+  grid-column: 1;
+}
+
+.project-repository-copy h2 {
+  margin: 12px 0 0;
+  color: #263b50;
+  font-size: clamp(22px, 3vw, 32px);
+  letter-spacing: -1px;
+}
+
+.project-repository-description {
+  margin: 8px 0 0;
+  color: #53606c;
+  font-size: 13px;
+}
+
+.project-repository-description a {
+  color: #4e7199;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.project-repository-link {
+  display: inline-flex;
+  grid-column: 2;
+  align-items: center;
+  justify-content: space-between;
+  gap: 30px;
+  min-width: 260px;
+  padding: 16px 18px 16px 22px;
+  border: 1px solid #34495e;
+  border-radius: 16px;
+  background: linear-gradient(135deg, #263b50, #10151d);
+  box-shadow: 0 8px 20px #10151d1c;
+  color: #f8f6ee;
+  font-size: 15px;
+  font-weight: 700;
+  transition: transform 0.2s, box-shadow 0.2s, border-color 0.2s;
+}
+
+.project-repository-link:hover {
+  transform: translateY(-3px);
+  border-color: #789dd0;
+  box-shadow: 0 12px 26px #10151d30;
+}
+
+.project-repository-label {
+  display: grid;
+  gap: 5px;
+}
+
+.project-repository-label small {
+  color: #aab9c8;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 1.5px;
+}
+
+.project-repository-arrow {
+  display: grid;
+  width: 36px;
+  height: 36px;
+  place-items: center;
+  border-radius: 50%;
+  background: #789dd0;
+  color: #10151d;
+  font-size: 19px;
+  transition: transform 0.2s;
+}
+
+.project-repository-link:hover .project-repository-arrow {
+  transform: rotate(45deg);
+}
+
+@media (max-width: 600px) {
+  .project-repository {
+    grid-template-columns: 1fr;
+    gap: 24px;
+  }
+
+  .project-repository-link {
+    grid-column: 1;
+    justify-self: center;
+  }
+}
+
+.team-social-vk .vk-icon-background {
+  fill: #4e7199;
+}
+
+.team-social-vk .vk-icon-mark {
+  fill: #f8f6ee;
+}
+
+.team-vk-icon {
+  width: 22px;
+  height: 22px;
+  object-fit: contain;
+  border-radius: 50%;
+}
+
+.team-card h3 {
+  font-size: clamp(22px, 3vw, 34px);
+  margin: 22px 0 0;
+  letter-spacing: -1px;
+}
+
+@media (max-width: 650px) {
+  .team-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .authors {
+    padding: 55px 0;
+  }
+}
+/* ===== HOW IT WORKS ===== */
+
+.how-section {
+  width: 90%;
+  max-width: 1600px;
+  margin: 0 auto;
+  padding: 90px 0;
+}
+
+.how-description {
+  font-size: 20px;
+  margin: 20px 0 45px;
+  line-height: 1.6;
+}
+
+.how-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.how-card {
+  background: #f1efe6;
+  border: 1px solid #c9c7be;
+  padding: 30px;
+  min-height: 260px;
+  transition: background 0.3s, transform 0.3s;
+}
+
+.how-card:hover {
+  background: #eae7dc;
+  transform: translateY(-4px);
+}
+
+.how-number {
+  display: block;
+  font-size: 64px;
+  font-weight: 800;
+  letter-spacing: -4px;
+  color: #789dd0;
+  margin-bottom: 30px;
+}
+
+.how-card h3 {
+  font-size: 26px;
+  letter-spacing: -1px;
+  margin: 0 0 16px;
+}
+
+.how-card p {
+  font-size: 17px;
+  line-height: 1.6;
+  color: #53606c;
+}
+
+@media (max-width: 1100px) {
+  .how-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+@media (max-width: 650px) {
+  .how-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .how-section {
+    padding: 55px 0;
+  }
+}
+.region-geography {
+  outline: none;
+  cursor: pointer;
+  transition: fill 0.2s ease;
+}
+
+.region-geography:hover,
+.region-geography:active {
+  fill: #A8B9D8;
+  outline: none;
+}
+
+.map-only-region-geography {
+  cursor: pointer;
+  transition: fill 0.2s ease;
+}
+
+.map-only-region-geography:hover,
+.map-only-region-geography:active {
+  fill: #A8B9D8;
+}
+
+a[href="https://habr.com/ru/companies/kozhindev/articles/953158/"] {
+  text-decoration: underline;
+  animation: imbalance-link-blink 5s step-end infinite;
+}
+
+@keyframes imbalance-link-blink {
+  90% {
+    opacity: 0;
+  }
+}

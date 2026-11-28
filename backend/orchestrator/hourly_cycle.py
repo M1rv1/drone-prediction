@@ -2,7 +2,7 @@
 Main hourly cycle (Stage 2): runs every hour at XX:05 MSK.
 1. Append features for past hour (get_actual_ds_1h)
 2. Evaluate previous forecast vs actual (compare_log)
-3. Make new predictions for next 20 hours (predict)
+3. Make new predictions for the configured horizon (predict)
 """
 import asyncio
 import json
@@ -373,8 +373,10 @@ async def make_predictions(start_hour: datetime) -> int:
                 raise ValueError("No data in actual table")
 
             features_df = con.execute(
-                """
-                SELECT * EXCLUDE (alert, will_start_next_20h, exp_time_weight)
+                f"""
+                SELECT * EXCLUDE (
+                    alert, "{settings.target_col}", exp_time_weight
+                )
                 FROM actual
                 WHERE CAST(date AS TIMESTAMP) + hour * INTERVAL '1 hour' = ?
             """,
@@ -383,6 +385,14 @@ async def make_predictions(start_hour: datetime) -> int:
 
         if features_df.empty:
             raise ValueError("No features found for latest hour")
+
+        historical_target_columns = [
+            column
+            for column in features_df.columns
+            if column.startswith("will_start_next_")
+        ]
+        if historical_target_columns:
+            features_df = features_df.drop(columns=historical_target_columns)
 
         # Prepare features for prediction
         CAT_FEATURES = ["region", "lunar_phase"]

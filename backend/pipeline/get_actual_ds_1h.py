@@ -21,6 +21,8 @@ from dotenv import load_dotenv
 from telethon import TelegramClient
 from retry_requests import retry
 
+from backend.config import settings
+
 STABLE_DATA_DIR = Path(__file__).resolve().parents[1] / "!stabledata"
 DB_PATH = Path(__file__).resolve().parents[2] / "!DB" / "DataBase.duckdb"
 KEY_COLUMNS = ["region", "date", "hour"]
@@ -70,7 +72,7 @@ def _add_current_hour_targets(features, target):
         validate="one_to_one",
     )
     output["alert"] = output["alert"].fillna(0).astype("int8")
-    output["will_start_next_20h"] = None
+    output[settings.target_col] = None
     return output
 
 

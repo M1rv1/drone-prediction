@@ -32,7 +32,7 @@ GettingWeatherRate = module.GettingWeatherRate
 GettingLunarIllumination = module.GettingLunarIllumination
 
 STABLE_DATA_DIR = Path(__file__).resolve().parents[1] / "!stabledata"
-HORISON = 20
+HORIZON_HOURS = settings.horizon_hours
 
 DB_PATH = settings.db_path
 MOSCOW_TZ = ZoneInfo("Europe/Moscow")
@@ -69,7 +69,8 @@ def _as_moscow_hour(value):
 
 def _update_ready_targets(connection):
     """Fill null labels only when all following horizon hours are present."""
-    target_column = f"will_start_next_{HORISON}h"
+    target_column = settings.target_col
+    quoted_target_column = '"' + target_column.replace('"', '""') + '"'
 
     connection.execute(
         f"""
@@ -79,7 +80,7 @@ def _update_ready_targets(connection):
                 CAST(date AS TIMESTAMP)
                     + CAST(hour AS BIGINT) * INTERVAL '1 hour' AS dt,
                 COALESCE(alert, 0) AS alert,
-                "{target_column}" AS target_value
+                    {quoted_target_column} AS target_value
             FROM actual
         ),
         ordered_events AS (
@@ -104,7 +105,7 @@ def _update_ready_targets(connection):
                 source_row.region,
                 source_row.dt,
                 CASE
-                    WHEN COUNT(DISTINCT future_row.dt) = {HORISON}
+                    WHEN COUNT(DISTINCT future_row.dt) = {HORIZON_HOURS}
                     THEN CASE
                         WHEN COUNT(DISTINCT event_start.dt) > 0 THEN 1
                         ELSE 0
@@ -116,17 +117,17 @@ def _update_ready_targets(connection):
                 ON future_row.region = source_row.region
                 AND future_row.dt > source_row.dt
                 AND future_row.dt <= source_row.dt
-                    + INTERVAL '{HORISON} hours'
+                    + INTERVAL '{HORIZON_HOURS} hours'
             LEFT JOIN event_starts AS event_start
                 ON event_start.region = source_row.region
                 AND event_start.dt > source_row.dt
                 AND event_start.dt <= source_row.dt
-                    + INTERVAL '{HORISON} hours'
+                    + INTERVAL '{HORIZON_HOURS} hours'
             WHERE source_row.target_value IS NULL
             GROUP BY source_row.region, source_row.dt
         )
         UPDATE actual AS stored
-        SET "{target_column}" = ready_labels.target_value
+        SET {quoted_target_column} = ready_labels.target_value
         FROM ready_labels
         WHERE ready_labels.target_value IS NOT NULL
             AND stored.region = ready_labels.region
@@ -135,6 +136,14 @@ def _update_ready_targets(connection):
                 = ready_labels.dt
         """
     )
+
+
+def backfill_ready_targets(db_path=DB_PATH):
+    connection = duckdb.connect(str(db_path))
+    try:
+        _update_ready_targets(connection)
+    finally:
+        connection.close()
 
 
 def _append_actual_rows(frame, db_path=DB_PATH):
@@ -186,11 +195,17 @@ def _append_actual_rows(frame, db_path=DB_PATH):
                     "PRAGMA table_info('actual')"
                 ).fetchall()
             ]
-            target_column = f"will_start_next_{HORISON}h"
+            target_column = settings.target_col
             if target_column not in existing_columns:
                 raise ValueError(
                     f"В actual отсутствует столбец таргета {target_column!r}"
                 )
+            for column in existing_columns:
+                if (
+                    column.startswith("will_start_next_")
+                    and column not in output.columns
+                ):
+                    output[column] = None
             if "exp_time_weight" not in existing_columns:
                 connection.execute(
                     "ALTER TABLE actual "
@@ -548,11 +563,16 @@ class GetDodepDS:
         return events.drop(columns=["_previous_dt"])
 
     def add_target_to_features(
-            self, table_of_features, target, gap_hours=3, horizon_hours=HORISON
+            self, table_of_features, target, gap_hours=3,
+            horizon_hours=HORIZON_HOURS
         ):
             if horizon_hours < 1:
                 raise ValueError("horizon_hours must be at least 1")
-            target_column = f"will_start_next_{horizon_hours}h"
+            if horizon_hours != settings.horizon_hours:
+                raise ValueError(
+                    "horizon_hours must match settings.horizon_hours"
+                )
+            target_column = settings.target_col
     
             features = self.normalize_keys(table_of_features)
             features["_label_dt"] = (
