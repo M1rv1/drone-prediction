@@ -1,4 +1,3 @@
-
 #root {
   min-height: 100vh;
   width: 100%;
@@ -166,34 +165,154 @@ body {
     min-height: 320px;
   }
 }
+
 .russia-map {
   width: 100%;
   max-width: 1200px;
   margin: 0 auto;
 }
 
-.russia-map svg {
+/* Основная карта — только непосредственный SVG */
+.russia-map > svg {
   display: block;
   width: 100%;
   height: auto;
 }
+
 /* Search and region detail overlay */
-.region-search { position: relative; max-width: 440px; margin: 0 auto 22px; z-index: 3; }
-.region-search label { display: block; font-size: 13px; color: #788390; margin-bottom: 8px; }
-.region-search input { width: 100%; border: 1px solid #e3e7ec; border-radius: 12px; padding: 13px 16px; font: inherit; background: #fff; color: #28313b; outline-color: #a8b9d8; }
-.region-search-results { position: absolute; top: 100%; left: 0; right: 0; background: #fff; border: 1px solid #e3e7ec; border-radius: 12px; margin-top: 5px; box-shadow: 0 12px 30px #25344b18; max-height: 300px; overflow: auto; }
-.region-search-results button { display: block; width: 100%; border: 0; background: #fff; text-align: left; padding: 11px 15px; color: #28313b; cursor: pointer; font: inherit; }
-.region-search-results button:hover { background: #f4f7fb; }
-.region-search-results span { display: block; padding: 13px 15px; color: #788390; }
-.region-modal-backdrop { position: fixed; inset: 0; z-index: 100; background: #18233280; display: flex; align-items: center; justify-content: center; padding: 20px; }
-.region-modal { width: min(700px, 100%); background: #fff; border-radius: 22px; padding: 26px; box-shadow: 0 20px 70px #101a2638; }
-.region-modal-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
-.region-modal-kicker { font-size: 10px; color: #9aaac2; letter-spacing: 2px; font-weight: 700; }
-.region-modal h2 { margin: 8px 0 0; font-size: clamp(20px, 3vw, 29px); }
-.region-modal-close { border: 0; background: #f3f5f8; color: #596675; border-radius: 50%; width: 38px; height: 38px; font-size: 27px; cursor: pointer; line-height: 1; }
-.region-preview-container { margin-top: 20px; background: #f8fafc; border-radius: 16px; display: flex; align-items: center; justify-content: center; }
-.region-preview { width: 100%; height: auto; max-height: 350px; }
-.region-modal-note { color: #8995a3; font-size: 12px; text-align: center; margin: 18px 0 0; }
+.region-search {
+  position: relative;
+  max-width: 440px;
+  margin: 0 auto 22px;
+  z-index: 3;
+}
+
+.region-search label {
+  display: block;
+  font-size: 13px;
+  color: #788390;
+  margin-bottom: 8px;
+}
+
+.region-search input {
+  width: 100%;
+  border: 1px solid #e3e7ec;
+  border-radius: 12px;
+  padding: 13px 16px;
+  font: inherit;
+  background: #fff;
+  color: #28313b;
+  outline-color: #a8b9d8;
+}
+
+.region-search-results {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  background: #fff;
+  border: 1px solid #e3e7ec;
+  border-radius: 12px;
+  margin-top: 5px;
+  box-shadow: 0 12px 30px #25344b18;
+  max-height: 300px;
+  overflow: auto;
+}
+
+.region-search-results button {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: #fff;
+  text-align: left;
+  padding: 11px 15px;
+  color: #28313b;
+  cursor: pointer;
+  font: inherit;
+}
+
+.region-search-results button:hover {
+  background: #f4f7fb;
+}
+
+.region-search-results span {
+  display: block;
+  padding: 13px 15px;
+  color: #788390;
+}
+
+.region-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  background: #18233280;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.region-modal {
+  width: min(700px, 100%);
+  background: #fff;
+  border-radius: 22px;
+  padding: 26px;
+  box-shadow: 0 20px 70px #101a2638;
+}
+
+.region-modal-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+}
+
+.region-modal-kicker {
+  font-size: 10px;
+  color: #9aaac2;
+  letter-spacing: 2px;
+  font-weight: 700;
+}
+
+.region-modal h2 {
+  margin: 8px 0 0;
+  font-size: clamp(20px, 3vw, 29px);
+}
+
+.region-modal-close {
+  border: 0;
+  background: #f3f5f8;
+  color: #596675;
+  border-radius: 50%;
+  width: 38px;
+  height: 38px;
+  font-size: 27px;
+  cursor: pointer;
+  line-height: 1;
+}
+
+.region-preview-container {
+  margin-top: 20px;
+  background: #f8fafc;
+  border-radius: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.region-preview {
+  width: 100%;
+  height: auto;
+  max-height: 350px;
+}
+
+.region-modal-note {
+  color: #8995a3;
+  font-size: 12px;
+  text-align: center;
+  margin: 18px 0 0;
+}
+
 /* Убираем рамку фокуса на интерактивной карте */
 .russia-map svg,
 .russia-map svg:focus,
@@ -205,7 +324,224 @@ body {
   outline: none !important;
   box-shadow: none !important;
 }
-:root{scroll-behavior:smooth}body{background:#f8f6ee;color:#15191f}a{color:inherit;text-decoration:none}.header{height:64px;background:#f8f6ee;border-bottom:1px solid #c9c7be;position:sticky;top:0;z-index:10}.brand{font-size:26px;letter-spacing:-2px}.brand span,.intro h2 span{color:#789dd0}.header nav{display:flex;gap:30px;font-weight:700}.hero{position:relative;overflow:hidden;min-height: min(760px,85vh);display:grid;place-items:center;background:radial-gradient(ellipse at 70% 30%,#30465b 0%,#15222e 35%,#10151d 75%);color:#f8f6ee;padding:80px 24px}.hero-grid{position:absolute;inset:0;opacity:.16;background-image:linear-gradient(#9ab4ca55 1px,transparent 1px),linear-gradient(90deg,#9ab4ca55 1px,transparent 1px);background-size:56px 56px;mask-image:radial-gradient(ellipse,#000,transparent 80%)}.hero-copy{position:relative;z-index:1;text-align:center;animation:appear 1s both}.hero h1{font-size:clamp(70px,12vw,180px);line-height:.78;letter-spacing:-.085em;margin:40px 0;font-weight:800}.hero em,.about em{font-family:Georgia,serif;font-weight:400;letter-spacing:-.06em}.hero p{max-width:420px;margin:30px auto;line-height:1.6;color:#d2dbe3}.hero-button{display:inline-block;background:#789dd0;color:#10151d;padding:15px 24px;border-radius:30px;font-weight:700}.orbit{position:absolute;width: min(78vw,850px);aspect-ratio:1;border:1px solid #a9c7e344;border-radius:50%;transform:rotate(-20deg) scaleY(.65);animation:orbit 28s linear infinite;pointer-events:none}.orbit span{position:absolute;top:12%;left:12%;font-size:35px;color:#d4e7ff;text-shadow:0 0 25px #8bbcff}.hero-side,.hero-bottom{position:absolute;font-size:10px;letter-spacing:3px;color:#b0c0d1}.hero-side{right:5%;top:12%}.hero-bottom{left:5%;bottom:5%}.content{padding:85px 0 65px;scroll-margin-top:65px}.intro{text-align:left}.intro h2,.about h2{font-size:clamp(48px,8vw,110px);line-height:.95;letter-spacing:-.075em;margin:18px 0;font-weight:800}.intro p{color:#535a61}.demo-notice{border-top:1px solid #bcbcb3;padding-top:16px;font-size:12px;letter-spacing:1px;margin-top:30px}.map-container{margin-top:30px;animation:appear 1.2s both}.region-search{margin-left:0}.region-search input{background:#fffdf7;border-radius:4px}.region-modal-backdrop{backdrop-filter:blur(5px);animation:fade .3s both}.region-modal{background:#f8f6ee;animation:appear .4s both;max-height:90vh;overflow:auto}.region-preview-container{background:#eeece3}.region-preview{animation:fade .65s both}.russia-map path{transition:fill .25s}.about{background:#10151d;color:#f8f6ee;padding:80px max(5%,calc((100% - 1200px)/2));scroll-margin-top:65px}.about p{color:#b6c4d2}.footer {
+
+:root {
+  scroll-behavior: smooth;
+}
+
+body {
+  background: #f8f6ee;
+  color: #15191f;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.header {
+  height: 64px;
+  background: #f8f6ee;
+  border-bottom: 1px solid #c9c7be;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+
+.brand {
+  font-size: 26px;
+  letter-spacing: -2px;
+}
+
+.brand span,
+.intro h2 span {
+  color: #789dd0;
+}
+
+.header nav {
+  display: flex;
+  gap: 30px;
+  font-weight: 700;
+}
+
+.hero {
+  position: relative;
+  overflow: hidden;
+  min-height: min(760px, 85vh);
+  display: grid;
+  place-items: center;
+  background: radial-gradient(ellipse at 70% 30%, #30465b 0%, #15222e 35%, #10151d 75%);
+  color: #f8f6ee;
+  padding: 80px 24px;
+}
+
+.hero-grid {
+  position: absolute;
+  inset: 0;
+  opacity: 0.16;
+  background-image:
+    linear-gradient(#9ab4ca55 1px, transparent 1px),
+    linear-gradient(90deg, #9ab4ca55 1px, transparent 1px);
+  background-size: 56px 56px;
+  mask-image: radial-gradient(ellipse, #000, transparent 80%);
+}
+
+.hero-copy {
+  position: relative;
+  z-index: 1;
+  text-align: center;
+  animation: appear 1s both;
+}
+
+.hero h1 {
+  font-size: clamp(70px, 12vw, 180px);
+  line-height: 0.78;
+  letter-spacing: -0.085em;
+  margin: 40px 0;
+  font-weight: 800;
+}
+
+.hero em,
+.about em {
+  font-family: Georgia, serif;
+  font-weight: 400;
+  letter-spacing: -0.06em;
+}
+
+.hero p {
+  max-width: 420px;
+  margin: 30px auto;
+  line-height: 1.6;
+  color: #d2dbe3;
+}
+
+.hero-button {
+  display: inline-block;
+  background: #789dd0;
+  color: #10151d;
+  padding: 15px 24px;
+  border-radius: 30px;
+  font-weight: 700;
+}
+
+.orbit {
+  position: absolute;
+  width: min(78vw, 850px);
+  aspect-ratio: 1;
+  border: 1px solid #a9c7e344;
+  border-radius: 50%;
+  transform: rotate(-20deg) scaleY(0.65);
+  animation: orbit 28s linear infinite;
+  pointer-events: none;
+}
+
+.orbit span {
+  position: absolute;
+  top: 12%;
+  left: 12%;
+  font-size: 35px;
+  color: #d4e7ff;
+  text-shadow: 0 0 25px #8bbcff;
+}
+
+.hero-side,
+.hero-bottom {
+  position: absolute;
+  font-size: 10px;
+  letter-spacing: 3px;
+  color: #b0c0d1;
+}
+
+.hero-side {
+  right: 5%;
+  top: 12%;
+}
+
+.hero-bottom {
+  left: 5%;
+  bottom: 5%;
+}
+
+.content {
+  padding: 85px 0 65px;
+  scroll-margin-top: 65px;
+}
+
+.intro {
+  text-align: left;
+}
+
+.intro h2,
+.about h2 {
+  font-size: clamp(48px, 8vw, 110px);
+  line-height: 0.95;
+  letter-spacing: -0.075em;
+  margin: 18px 0;
+  font-weight: 800;
+}
+
+.intro p {
+  color: #535a61;
+}
+
+.demo-notice {
+  border-top: 1px solid #bcbcb3;
+  padding-top: 16px;
+  font-size: 12px;
+  letter-spacing: 1px;
+  margin-top: 30px;
+}
+
+.map-container {
+  margin-top: 30px;
+  animation: appear 1.2s both;
+}
+
+.region-search {
+  margin-left: 0;
+}
+
+.region-search input {
+  background: #fffdf7;
+  border-radius: 4px;
+}
+
+.region-modal-backdrop {
+  backdrop-filter: blur(5px);
+  animation: fade 0.3s both;
+}
+
+.region-modal {
+  background: #f8f6ee;
+  animation: appear 0.4s both;
+  max-height: 90vh;
+  overflow: auto;
+}
+
+.region-preview-container {
+  background: #eeece3;
+}
+
+.region-preview {
+  animation: fade 0.65s both;
+}
+
+.russia-map path {
+  transition: fill 0.25s;
+}
+
+.about {
+  background: #10151d;
+  color: #f8f6ee;
+  padding: 80px max(5%, calc((100% - 1200px) / 2));
+  scroll-margin-top: 65px;
+}
+
+.about p {
+  color: #b6c4d2;
+}
+
+.footer {
   display: block;
   width: 100%;
   box-sizing: border-box;
@@ -225,7 +561,69 @@ body {
   font-family: Inter, Snell Roundhand, sans-serif;
   font-size: 100px;
   font-weight: 800;
-}@keyframes appear{from{opacity:0;transform:translateY(16px)}to{opacity:1;transform:translateY(0)}}@keyframes fade{from{opacity:0}to{opacity:1}}@keyframes orbit{from{transform:rotate(0deg) scaleY(.65)}to{transform:rotate(360deg) scaleY(.65)}}@media(max-width:600px){.header nav{gap:12px;font-size:13px}.hero{min-height:70vh}.map-container{min-height:0}.hero-side{display:none}}@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes orbit {
+  from {
+    transform: rotate(0deg) scaleY(0.65);
+  }
+
+  to {
+    transform: rotate(360deg) scaleY(0.65);
+  }
+}
+
+@media (max-width: 600px) {
+  .header nav {
+    gap: 12px;
+    font-size: 13px;
+  }
+
+  .hero {
+    min-height: 70vh;
+  }
+
+  .map-container {
+    min-height: 0;
+  }
+
+  .hero-side {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
+
 /* ===== ATLAS / EDITORIAL DESIGN ===== */
 
 .map-container {
@@ -337,6 +735,7 @@ body {
     font-size: 11px;
   }
 }
+
 /* Декоративный спутник над картой */
 
 .russia-map {
@@ -344,22 +743,31 @@ body {
 }
 
 .attack-map-legend {
-  position: absolute;
-  left: 18px;
+  position: relative;
+  left: auto;
   right: auto;
-  bottom: 2px;
-  z-index: 4;
+  bottom: auto;
+  z-index: 1;
+
   display: grid;
-  gap: 8px;
-  max-width: 260px;
-  padding: 10px 12px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+
+  width: 100%;
+  max-width: none;
+  box-sizing: border-box;
+
+  margin: 18px 0 0;
+  padding: 16px;
+
   border: 1px solid #c9c7be;
-  background: #f8f6eef0;
+  background: #f8f6ee;
   color: #53606c;
-  font-size: 11px;
-  line-height: 1.35;
+
+  font-size: 12px;
+  line-height: 1.4;
+
   box-shadow: 0 8px 20px #263b5014;
-  pointer-events: none;
 }
 
 .attack-map-legend-item {
@@ -425,6 +833,7 @@ body {
   from {
     offset-distance: 0%;
   }
+
   to {
     offset-distance: 100%;
   }
@@ -435,6 +844,7 @@ body {
     animation: none;
   }
 }
+
 .map-satellite {
   animation-duration: 65s;
   width: 112px;
@@ -447,6 +857,7 @@ body {
   transform: rotate(-30deg);
   filter: drop-shadow(0 4px 6px #263b5033);
 }
+
 /* Исчезающий след спутника */
 
 .satellite-trail {
@@ -470,6 +881,7 @@ body {
     display: none;
   }
 }
+
 .satellite-trail {
   animation-name: satellite-flight, trail-dissolve;
   animation-duration: 65s, 2.4s;
@@ -493,6 +905,7 @@ body {
     filter: blur(2px);
   }
 }
+
 .satellite-trail {
   width: 4px;
   height: 4px;
@@ -531,6 +944,7 @@ body {
   animation-duration: 65s;
   animation-delay: -4s;
 }
+
 .api-status {
   display: flex;
   align-items: center;
@@ -565,6 +979,7 @@ body {
     display: none;
   }
 }
+
 /* Demonstration API data */
 
 .demo-data {
@@ -633,6 +1048,7 @@ body {
     padding: 18px;
   }
 }
+
 /* ===== UPDATED EDITORIAL LAYOUT ===== */
 
 /* Компактный главный экран */
@@ -750,8 +1166,6 @@ body {
 .prediction-card .demo-data-track {
   margin-top: auto;
 }
-
-
 
 .api-error {
   padding: 12px;
@@ -871,6 +1285,7 @@ section#authors h2 span {
     padding: 40px 0;
   }
 }
+
 /* ===== TEAM SECTION ===== */
 
 .authors {
@@ -1119,6 +1534,7 @@ section#authors h2 span {
     padding: 55px 0;
   }
 }
+
 /* ===== HOW IT WORKS ===== */
 
 .how-section {
@@ -1189,6 +1605,7 @@ section#authors h2 span {
     padding: 55px 0;
   }
 }
+
 .region-geography {
   outline: none;
   cursor: pointer;
@@ -1221,3 +1638,111 @@ a[href="https://habr.com/ru/companies/kozhindev/articles/953158/"] {
     opacity: 0;
   }
 }
+
+/* Адаптация легенды карты */
+@media (max-width: 900px) {
+  .attack-map-legend {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 600px) {
+  .attack-map-legend {
+    grid-template-columns: 1fr;
+    gap: 12px;
+    margin-top: 12px;
+    padding: 12px;
+    font-size: 12px;
+  }
+
+  .attack-map-legend-item {
+    align-items: center;
+  }
+
+  .attack-map-legend-swatch {
+    width: 28px;
+    height: 28px;
+    flex-basis: 28px;
+  }
+
+  .map-boundary-attribution {
+    text-align: left;
+    font-size: 10px;
+  }
+}
+
+/* ===== ИСПРАВЛЕННОЕ РАСПОЛОЖЕНИЕ КАРТЫ И ЛЕГЕНДЫ ===== */
+
+.russia-map {
+  position: relative;
+  display: block;
+  width: 100%;
+  max-width: none;
+  margin: 0 auto;
+}
+
+/* SVG основной карты */
+.russia-map > svg {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+/* Легенда всегда располагается под картой */
+.russia-map > .attack-map-legend {
+  position: relative;
+  inset: auto;
+  transform: none;
+
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+
+  margin: 18px 0 0;
+  padding: 16px;
+
+  z-index: 1;
+  pointer-events: auto;
+}
+
+/* Подпись источника располагается после легенды */
+.russia-map > .map-boundary-attribution {
+  position: relative;
+  width: 100%;
+  margin-top: 12px;
+}
+
+@media (max-width: 900px) {
+  .russia-map > .attack-map-legend {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 600px) {
+  .russia-map > .attack-map-legend {
+    grid-template-columns: 1fr;
+    gap: 12px;
+    padding: 12px;
+    margin-top: 12px;
+  }
+
+  .russia-map > .attack-map-legend-item {
+    align-items: center;
+  }
+
+  .russia-map > .attack-map-legend-swatch {
+    width: 28px;
+    height: 28px;
+    flex-basis: 28px;
+  }
+
+  .russia-map > .map-boundary-attribution {
+    text-align: left;
+    font-size: 10px;
+  }
+}
+
