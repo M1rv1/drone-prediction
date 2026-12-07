@@ -2,6 +2,8 @@
 
 ## Видео работы самой программы
 
+https://github.com/user-attachments/assets/9008a911-b9e0-4db8-a9ef-a5fdb0368e42
+
 Сервис строит по одному прогнозу для каждого региона на заданный горизонт и
 показывает результаты на веб-карте. Backend использует FastAPI, CatBoost,
 DuckDB и APScheduler; frontend — React и карту регионов.
@@ -37,28 +39,94 @@ DuckDB и APScheduler; frontend — React и карту регионов.
 
 ```text
 drone-prediction/
-|-- !DB/                         # локальная DuckDB, не хранится в Git
+|-- .dockerignore                # файлы, исключаемые из Docker-контекста
+|-- .gitignore                   # локальные и генерируемые файлы Git
+|-- README.md                    # описание, настройка и запуск проекта
+|-- !DB/
+|   `-- DataBase.duckdb          # локальная база прогнозов, не хранится в Git
 |-- backend/
-|   |-- api/                     # FastAPI-маршруты и схемы
-|   |-- db/                      # подключения и инициализация/миграции
-|   |-- model/                   # CatBoost-модель и JSON с порогом
-|   |-- orchestrator/            # расписание, hourly cycle, retraining
-|   |-- pipeline/                # источники событий и генерация признаков
-|   |-- !stabledata/             # справочники, кэш, Telegram-сессия
+|   |-- __init__.py              # пакет backend
+|   |-- api/
+|   |   |-- __init__.py          # пакет API
+|   |   |-- routes.py            # HTTP-маршруты FastAPI
+|   |   `-- schemas.py           # схемы запросов и ответов
+|   |-- database/
+|   |   `-- db_init.py           # инициализация базы данных
+|   |-- db/
+|   |   |-- __init__.py          # интерфейс базы данных
+|   |   |-- connection.py        # подключения DuckDB
+|   |   `-- migrations.py        # миграции схемы базы
+|   |-- model/
+|   |   |-- air_prediction_will_start_next_24h.cbm # обученная CatBoost-модель
+|   |   |-- threshold_will_start_next_24h.json      # порог классификации
+|   |   |-- compare_models.py     # сравнение моделей
+|   |   |-- initial_training.py   # начальное обучение модели
+|   |   |-- weekly_training.py    # плановое переобучение
+|   |   `-- catboost_info/        # служебные логи CatBoost
+|   |-- orchestrator/
+|   |   |-- __init__.py          # интерфейс плановых задач
+|   |   |-- append_recent.py     # догрузка свежих данных
+|   |   |-- hourly_cycle.py     # почасовой цикл прогнозирования
+|   |   `-- retrain.py           # проверка и запуск переобучения
+|   |-- pipeline/
+|   |   |-- get_actual_ds_1h.py  # сбор почасовых фактических данных
+|   |   |-- get_dodep_ds.py      # подготовка целевых меток
+|   |   `-- get_input_ds.py      # сбор входных признаков
+|   |-- !stabledata/
+|   |   |-- !TARGET_VALUE.csv   # справочник целевых значений
+|   |   |-- !WEATHER_FEATURES.csv # подготовленные погодные признаки
+|   |   |-- 1h_lags.csv         # почасовые лаговые признаки
+|   |   |-- dodep_lags.csv      # лаговые данные событий
+|   |   |-- de421.bsp           # эфемериды для расчётов
+|   |   |-- logs_tg.json        # данные Telegram-источников
+|   |   |-- lunar_illumination.csv # освещённость Луны
+|   |   |-- neighbouring_regions_ru.csv # соседние регионы
+|   |   |-- refines_of_regions.csv # соответствия названий регионов
+|   |   |-- terrain_binary_ru.csv # географические признаки
+|   |   |-- weather_cache.sqlite # кэш погодных данных
+|   |   |-- weather_cache_hourly.sqlite # почасовой кэш погоды
+|   |   |-- !WEATHER_BACKFILL_PROGRESS_*.csv # промежуточные файлы загрузки погоды
+|   |   `-- session_tg.session  # локальная Telegram-сессия, секретный файл
 |   |-- config.py                # настройки приложения
-|   |-- main.py                  # FastAPI и планировщик
-|   `-- requirements.txt
+|   |-- main.py                  # точка входа FastAPI и планировщика
+|   `-- requirements.txt         # Python-зависимости backend
 |-- deploy/
-|   |-- backend.Dockerfile
-|   |-- docker-compose.yml
-|   |-- frontend.Dockerfile
-|   |-- nginx_backend.conf
-|   |-- nginx_frontend.conf
-|   `-- drone-prediction.service
+|   |-- backend.Dockerfile       # образ backend
+|   |-- docker-compose.yml      # запуск backend и frontend
+|   |-- drone-prediction.service # systemd-сервис
+|   |-- frontend.Dockerfile      # сборка и образ сайта
+|   |-- nginx_backend.conf       # шаблон внешнего reverse proxy
+|   `-- nginx_frontend.conf      # Nginx сайта и прокси к API
 `-- frontend/
+    |-- public/
+    |   |-- drone-prediction.svg # логотип проекта
+    |   |-- favicon.svg          # иконка вкладки
+    |   |-- icons.svg            # SVG-иконки
+    |   `-- maps/
+    |       |-- map_only_regions.geojson # карта контуров регионов
+    |       |-- russia_regions.geojson   # основная карта России
+    |       `-- russia_regions_backup.geojson # резервная карта
     |-- src/
-    |-- public/maps/
-    `-- package.json
+    |   |-- assets/
+    |   |   |-- hero.png         # иллюстрация главного экрана
+    |   |   |-- react.svg        # SVG-ресурс интерфейса
+    |   |   |-- satellite.svg    # иллюстрация спутника
+    |   |   `-- vk.png           # иконка VK
+    |   |-- components/
+    |   |   `-- RussiaMap.tsx    # интерактивная карта России
+    |   |-- App.css              # стили приложения
+    |   |-- App.tsx              # основной компонент сайта
+    |   |-- heatmap.ts           # цвета тепловой карты
+    |   |-- index.css            # глобальные стили
+    |   |-- main.tsx             # точка входа React
+    |   `-- regionNames.ts       # нормализация названий регионов
+    |-- index.html               # HTML-шаблон сайта
+    |-- package.json             # npm-зависимости и команды
+    |-- package-lock.json        # зафиксированные версии npm-пакетов
+    |-- tsconfig.app.json        # настройки TypeScript приложения
+    |-- tsconfig.json            # общие настройки TypeScript
+    |-- tsconfig.node.json       # настройки TypeScript для Node.js
+    `-- vite.config.ts           # конфигурация Vite
 ```
 
 ## Требования и запуск
