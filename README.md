@@ -2,7 +2,7 @@
 
 ## Видео работы самой программы
 
-https://github.com/user-attachments/assets/9008a911-b9e0-4db8-a9ef-a5fdb0368e42
+https://github.com/user-attachments/assets/7b0428c6-5e15-49d4-8779-89a8f89d5f06
 
 Сервис строит по одному прогнозу для каждого региона на заданный горизонт и
 показывает результаты на веб-карте. Backend использует FastAPI, CatBoost,
