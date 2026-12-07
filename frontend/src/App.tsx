@@ -372,6 +372,9 @@ export default function App() {
           <a href="https://t.me/fakemydeath" className="team-social-link team-social-tg" aria-label="Telegram Блюм Таисии" target="_blank" rel="noreferrer">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21.8 4.2 18.6 19c-.24 1.07-1.03 1.33-2.08.83l-5.52-4.07-2.66 2.56c-.3.3-.54.54-1.1.54l.39-5.6 10.18-9.2c.44-.39-.1-.61-.68-.22L4.8 11.6l-5.44-1.7c-1.18-.37-1.2-1.18.25-1.75L20.25.9c.98-.36 1.84.24 1.55 3.3Z" /></svg>
           </a>
+          <a href="https://vk.ru/idfakemydeath" className="team-social-link team-social-vk" aria-label="VK Блюм Таисии" target="_blank" rel="noreferrer">
+            <img src={vkIcon} alt="" className="team-vk-icon" />
+          </a>
         </div>
       </div>
     </div>
@@ -387,6 +390,9 @@ export default function App() {
           <a href="https://t.me/Bobovuy" className="team-social-link team-social-tg" aria-label="Telegram Попова Егора" target="_blank" rel="noreferrer">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21.8 4.2 18.6 19c-.24 1.07-1.03 1.33-2.08.83l-5.52-4.07-2.66 2.56c-.3.3-.54.54-1.1.54l.39-5.6 10.18-9.2c.44-.39-.1-.61-.68-.22L4.8 11.6l-5.44-1.7c-1.18-.37-1.2-1.18.25-1.75L20.25.9c.98-.36 1.84.24 1.55 3.3Z" /></svg>
           </a>
+          <a href="https://vk.ru/valinok1" className="team-social-link team-social-vk" aria-label="VK Попова Егора" target="_blank" rel="noreferrer">
+            <img src={vkIcon} alt="" className="team-vk-icon" />
+          </a>
         </div>
       </div>
     </div>
@@ -401,6 +407,9 @@ export default function App() {
         <div className="team-socials" aria-label="Социальные сети Гончарова Андрея">
           <a href="https://t.me/ztxfuture" className="team-social-link team-social-tg" aria-label="Telegram Гончарова Андрея" target="_blank" rel="noreferrer">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21.8 4.2 18.6 19c-.24 1.07-1.03 1.33-2.08.83l-5.52-4.07-2.66 2.56c-.3.3-.54.54-1.1.54l.39-5.6 10.18-9.2c.44-.39-.1-.61-.68-.22L4.8 11.6l-5.44-1.7c-1.18-.37-1.2-1.18.25-1.75L20.25.9c.98-.36 1.84.24 1.55 3.3Z" /></svg>
+          </a>
+          <a href="https://vk.ru/ztrxxxx" className="team-social-link team-social-vk" aria-label="VK Гончарова Андрея" target="_blank" rel="noreferrer">
+            <img src={vkIcon} alt="" className="team-vk-icon" />  
           </a>
         </div>
       </div>
