@@ -1,0 +1,13 @@
+node_modules
+dist
+.git
+.vscode
+*.log
+
+# Exclude generated frontend files when the repository root is the build context.
+frontend/node_modules/
+frontend/dist/
+
+# These are persistent Compose bind mounts, not files needed in the image.
+backend/!stabledata/
+**/!DB/

@@ -26,3 +26,8 @@ __pycache__/
 
 # Сгенерированная модель
 /backend/model/!_air_prediction_will_start_next_20h.cbm
+
+node_modules
+dist
+*.local
+.DS_Store
