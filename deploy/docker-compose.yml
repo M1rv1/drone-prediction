@@ -2,7 +2,7 @@ services:
   drone-api:
     build:
       context: ..
-      dockerfile: deploy/Dockerfile
+      dockerfile: deploy/backend.Dockerfile
     container_name: drone-api
     restart: unless-stopped
     env_file:
@@ -31,8 +31,8 @@ services:
 
   drone-frontend:
     build:
-      context: ../frontend
-      dockerfile: Dockerfile
+      context: ..
+      dockerfile: deploy/frontend.Dockerfile
     container_name: drone-frontend
     restart: unless-stopped
     ports:

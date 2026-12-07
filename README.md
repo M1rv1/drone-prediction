@@ -1,5 +1,7 @@
 # Drone Prediction
 
+## Видео работы самой программы
+
 Сервис строит по одному прогнозу для каждого региона на заданный горизонт и
 показывает результаты на веб-карте. Backend использует FastAPI, CatBoost,
 DuckDB и APScheduler; frontend — React и карту регионов.
@@ -26,7 +28,7 @@ DuckDB и APScheduler; frontend — React и карту регионов.
 ## Возможности и структура
 
 - Почасовой сбор фактических событий и признаков.
-- Вероятностный прогноз для регионов на следующие `HORIZON_HOURS` часов.
+- Вероятностный прогноз для регионов на следующие `HORIZON_HOURS` (изначально стоит 24 часа) часов.
 - Сохранение прогнозов, порогов и метрик в DuckDB.
 - API для карты, состояния сервиса, метрик и истории переобучения.
 - Ежедневная проверка необходимости переобучения и еженедельная попытка
@@ -47,14 +49,15 @@ drone-prediction/
 |   |-- main.py                  # FastAPI и планировщик
 |   `-- requirements.txt
 |-- deploy/
-|   |-- Dockerfile
+|   |-- backend.Dockerfile
 |   |-- docker-compose.yml
-|   |-- nginx.conf
+|   |-- frontend.Dockerfile
+|   |-- nginx_backend.conf
+|   |-- nginx_frontend.conf
 |   `-- drone-prediction.service
 `-- frontend/
     |-- src/
     |-- public/maps/
-    |-- Dockerfile
     `-- package.json
 ```
 
@@ -67,42 +70,7 @@ Node.js 22.
 Backend обращается к Telegram для получения событий и к Open-Meteo для погоды.
 Для обработки данных Telegram используются настройки OpenAI-совместимого API.
 Доступность этих источников и корректные учетные данные нужны для загрузки
-данных; готовая модель и уже записанные прогнозы хранятся отдельно.
-
-### Локальный запуск backend в Windows
-
-Команды выполняются из корня репозитория:
-
-```powershell
-py -3.12 -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
-python -m pip install -r backend\requirements.txt
-New-Item -ItemType Directory -Force .\!DB | Out-Null
-python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000 --workers 1
-```
-
-Backend будет доступен по адресу `http://127.0.0.1:8000`; Swagger UI — по
-`http://127.0.0.1:8000/docs`, ReDoc — по `http://127.0.0.1:8000/redoc`.
-Планировщик запускается в процессе backend автоматически.
-
-При локальном запуске `pydantic-settings` ищет `.env` в текущей рабочей
-директории. Поэтому при выполнении команд из корня репозитория локальный файл
-должен находиться в корне: `.\.env`. Не добавляйте его в Git.
-
-### Локальный запуск frontend
-
-Запустите backend в отдельном терминале, затем выполните:
-
-```powershell
-Set-Location frontend
-npm ci
-npm run dev
-```
-
-Откройте адрес Vite, обычно `http://localhost:5173`. Dev-сервер уже проксирует
-запросы `/api/` в `http://127.0.0.1:8000`; production-прокси настроен в
-`frontend/nginx.conf`.
+данных; готовая модель и уже записанные прогнозы хранятся отдельно.ы
 
 ## Настройки
 
@@ -466,7 +434,7 @@ docker compose -f deploy/docker-compose.yml up -d
 
 Текущий Compose не публикует `/docs` и `/redoc` на host. Для локальной
 разработки их можно открыть при прямом запуске backend; для сервера задайте
-отдельную защищенную публикацию. Шаблон `deploy/nginx.conf` содержит
+отдельную защищенную публикацию. Шаблон `deploy/nginx_backend.conf` содержит
 placeholder-домен и сертификаты — перед использованием замените их своими
 значениями и проверьте маршрутизацию и доступ к административным endpoints.
 

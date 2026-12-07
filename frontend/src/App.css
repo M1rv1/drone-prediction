@@ -1630,13 +1630,6 @@ section#authors h2 span {
 
 a[href="https://habr.com/ru/companies/kozhindev/articles/953158/"] {
   text-decoration: underline;
-  animation: imbalance-link-blink 5s step-end infinite;
-}
-
-@keyframes imbalance-link-blink {
-  90% {
-    opacity: 0;
-  }
 }
 
 /* Адаптация легенды карты */
